@@ -128,7 +128,6 @@ app.get("/api/owner/status", (_req, res) => {
 app.post("/api/owner/setup", requireSameOrigin, async (req, res) => {
   const attempt = ownerAttemptAllowed(req, res);
   if (!attempt) return;
-  if (ownerSetupRequired()) return res.status(409).json({ error: "Owner access has not been set up yet." });
   const password = String((req.body && req.body.password) || "");
   const confirmation = String((req.body && req.body.confirmPassword) || "");
   if (!validOwnerPassword(password) || !safeEqual(password, confirmation)) {
@@ -276,7 +275,7 @@ app.get("/api/labor-adjustments", requireOwner, async (req, res) => {
   try {
     const { computeBillableHours } = await import("./lib/aggregator.js");
     const period = String(req.query.period || "");
-    res.json(computeBillableHours(period));
+    const { getSheetSyncStatus } = await import("./lib/sheets.js"); res.json({ ...computeBillableHours(period), sheetSync: getSheetSyncStatus() });
   } catch (err) {
     console.error("[api] Labor adjustments error:", err);
     res.status(500).json({ error: err.message });

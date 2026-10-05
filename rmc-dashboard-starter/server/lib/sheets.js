@@ -1,11 +1,12 @@
-// ── Google Sheet: Other Billable Hours Log ──────────────────────────────────
-// Reads the shared "RMC - Other Billable Hours Log" sheet through Replit's
-// Google Sheets connection (OAuth handled by the platform — no keys in code).
+// -- Google Sheet: Other Billable Hours Log ----------------------------------
+// Reads the shared "RMC - Other Billable Hours Log" sheet using a Google
+// service account (key file path in GOOGLE_SERVICE_ACCOUNT_FILE). The sheet
+// must be shared with the service account's email as a Viewer.
 // Only rows with an "Approved By" value count toward billable-hours
 // utilization; every row is stored so the dashboard can show an audit view of
 // pending vs approved hours. Sync failures are recorded in app_state and
 // surfaced in the UI rather than failing silently.
-import { ReplitConnectors } from "@replit/connectors-sdk";
+import { GoogleAuth } from "google-auth-library";
 import { getDb, clearTable, run, queryOne } from "./db.js";
 
 const SPREADSHEET_ID = "15xXB5YQTWUTKQYIFphI872akCHNALljn6-QupzuI0Sw";
@@ -22,7 +23,6 @@ function setState(key, value) {
   run("INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     [key, JSON.stringify(value)]);
 }
-
 export function getSheetSyncStatus() {
   try {
     const row = queryOne("SELECT value FROM app_state WHERE key = 'sheet_sync'");
@@ -33,11 +33,17 @@ export function getSheetSyncStatus() {
 export async function syncSheetHours() {
   getDb();
   try {
-    const connectors = new ReplitConnectors();
-    const res = await connectors.proxy("google-sheet",
-      `/v4/spreadsheets/${SPREADSHEET_ID}/values/${encodeURIComponent(RANGE)}`, { method: "GET" });
-    if (!res.ok) throw new Error("Sheets API HTTP " + res.status);
-    const data = await res.json();
+    const keyFile = process.env.GOOGLE_SERVICE_ACCOUNT_FILE;
+    if (!keyFile) throw new Error("GOOGLE_SERVICE_ACCOUNT_FILE is not set");
+    const auth = new GoogleAuth({
+      keyFile,
+      scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
+    });
+    const client = await auth.getClient();
+    const res = await client.request({
+      url: `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/${encodeURIComponent(RANGE)}`,
+    });
+    const data = res.data || {};
     const values = data.values || [];
     const synced_at = new Date().toISOString();
     const rows = [];
