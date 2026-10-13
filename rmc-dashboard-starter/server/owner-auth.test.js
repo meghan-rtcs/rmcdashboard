@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { app } from "./index.js";
+import { app, applyOwnerPassword } from "./index.js";
 import { queryOne, run } from "./lib/db.js";
 
 const CEO_PASSWORD = process.env.DASHBOARD_PASSWORD;
-const CEO_VIEW_PASSWORD = "RTCS"; // Existing client-side CEO View credential.
+const CEO_VIEW_PASSWORD = process.env.CEO_PASSWORD;
+const ownerPassword = process.env.OWNER_PASSWORD;
 assert.equal(process.env.RMC_TEST_MODE, "1", "owner HTTP tests must run in test mode");
+assert.ok(CEO_VIEW_PASSWORD && ownerPassword, "test-only owner/CEO passwords must be configured");
 assert.ok(CEO_PASSWORD, "test-only CEO password must be configured by the test command");
 
 let server;
@@ -30,6 +32,7 @@ async function json(response) {
 }
 
 test.before(async () => {
+  await applyOwnerPassword();
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -39,44 +42,18 @@ test.after(async () => {
   await new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
 });
 
-test("owner setup, separate sessions, reset, and owner API authorization", async () => {
-  let result = await json(await request("/api/owner/status"));
-  assert.equal(result.response.status, 200);
-  assert.deepEqual(result.body, { setupRequired: true });
-
-  result = await json(await request("/api/owner/setup", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password: "short", confirmPassword: "short" }),
-  }));
-  assert.equal(result.response.status, 400);
-
-  result = await json(await request("/api/owner/setup", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password: "owner-password-A", confirmPassword: "does-not-match" }),
-  }));
-  assert.equal(result.response.status, 400);
-
-  // Two concurrent first-run requests must result in exactly one credential.
-  const race = await Promise.all(["owner-password-A", "owner-password-B"].map((password) =>
-    request("/api/owner/setup", {
+test("admin-set owner password, separate sessions, and owner API authorization", async () => {
+  let result;
+  // Setup/reset/status are gone: owner and CEO passwords are admin-set only.
+  for (const path of ["/api/owner/setup", "/api/owner/reset"]) {
+    const gone = await request(path, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password, confirmPassword: password }),
-    })
-  ));
-  assert.deepEqual(race.map((r) => r.status).sort(), [201, 409]);
-  const ownerPassword = race[0].status === 201 ? "owner-password-A" : "owner-password-B";
-  const initialOwnerCookie = cookie(race.find((r) => r.status === 201));
-  assert.match(initialOwnerCookie, /^rmc_owner=/);
-  const stored = queryOne("SELECT value FROM app_state WHERE key = ?", ["owner_auth_v1"]).value;
+      body: JSON.stringify({ password: "user-chosen-password", confirmPassword: "user-chosen-password", ceoPassword: CEO_VIEW_PASSWORD, confirmReset: true }),
+    });
+    assert.ok([401, 404].includes(gone.status), `${path} must not be usable`);
+  }
+    const stored = queryOne("SELECT value FROM app_state WHERE key = ?", ["owner_auth_v1"]).value;
   assert.equal(stored.includes(ownerPassword), false, "the database must not store an owner password");
-  const duplicate = await request("/api/owner/setup", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password: "another-owner-password", confirmPassword: "another-owner-password" }),
-  });
-  assert.equal(duplicate.status, 409);
-
-  result = await json(await request("/api/owner/status"));
-  assert.deepEqual(result.body, { setupRequired: false });
 
   result = await json(await request("/api/owner/login", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -100,6 +77,14 @@ test("owner setup, separate sessions, reset, and owner API authorization", async
   });
   assert.equal(ceoLogin.status, 200);
   const ceoCookie = cookie(ceoLogin);
+  for (const path of ["/api/owner/setup", "/api/owner/reset"]) {
+    const gone = await request(path, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "user-chosen-password", confirmPassword: "user-chosen-password", ceoPassword: CEO_VIEW_PASSWORD, confirmReset: true }),
+    }, ceoCookie);
+    assert.equal(gone.status, 404, `${path} must not exist`);
+  }
+  assert.equal((await request("/api/owner/status", {}, ceoCookie)).status, 404);
   result = await json(await request("/api/owner/session", {}, ceoCookie));
   assert.equal(result.response.status, 200);
   assert.deepEqual(result.body, { owner: false }, "CEO access must not be reported as owner access");
@@ -237,35 +222,29 @@ test("owner setup, separate sessions, reset, and owner API authorization", async
   assert.equal(result.response.status, 400);
   assert.equal(result.body.error, "Quarterly incentive must be a non-negative number.");
 
-  result = await json(await request("/api/owner/reset", {
+  // CEO View unlock is verified server-side against CEO_PASSWORD.
+  result = await json(await request("/api/ceo/unlock", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ceoPassword: CEO_VIEW_PASSWORD, confirmReset: false }),
-  }));
-  assert.equal(result.response.status, 400);
-  result = await json(await request("/api/owner/reset", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ceoPassword: "wrong-ceo-password", confirmReset: true }),
-  }));
+    body: JSON.stringify({ password: "RTCS" }),
+  }, ceoCookie));
   assert.equal(result.response.status, 401);
-  result = await json(await request("/api/owner/reset", {
+  result = await json(await request("/api/ceo/unlock", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ceoPassword: CEO_VIEW_PASSWORD, confirmReset: true }),
-  }));
+    body: JSON.stringify({ password: CEO_VIEW_PASSWORD }),
+  }, ceoCookie));
   assert.equal(result.response.status, 200);
-  assert.deepEqual(result.body, { ok: true, setupRequired: true });
-  assert.deepEqual((await (await request("/api/owner/status")).json()), { setupRequired: true });
+  assert.equal((await request("/api/ceo/unlock", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 401);
 
-  // Reset invalidates every old owner cookie, and a fresh setup gets a new
-  // generation rather than reviving any previously issued session.
-  const oldCookies = `${ceoCookie}; ${initialOwnerCookie}`;
-  assert.equal((await request("/api/team/config", {}, oldCookies)).status, 403);
-  const newPassword = "owner-password-new";
-  const newSetup = await request("/api/owner/setup", {
+  // Changing OWNER_PASSWORD rotates the hash and invalidates old owner cookies.
+  const before = queryOne("SELECT value FROM app_state WHERE key = ?", ["owner_auth_v1"]).value;
+  await applyOwnerPassword();
+  assert.equal(queryOne("SELECT value FROM app_state WHERE key = ?", ["owner_auth_v1"]).value, before, "unchanged password must not rotate");
+  const { syncOwnerPassword } = await import("./lib/owner-auth.js");
+  assert.equal((await syncOwnerPassword("rotated-owner-password")).changed, true);
+  assert.equal((await request("/api/team/config", {}, authorizedCookies)).status, 403);
+  result = await json(await request("/api/owner/login", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password: newPassword, confirmPassword: newPassword }),
-  });
-  assert.equal(newSetup.status, 201);
-  const newOwnerCookie = cookie(newSetup);
-  assert.equal((await request("/api/team/config", {}, `${ceoCookie}; ${newOwnerCookie}`)).status, 200);
-  assert.deepEqual((await (await request("/api/owner/status")).json()), { setupRequired: false });
+    body: JSON.stringify({ password: ownerPassword }),
+  }));
+  assert.equal(result.response.status, 401, "old owner password must stop working");
 });

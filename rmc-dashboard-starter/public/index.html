@@ -927,16 +927,19 @@
       );
     }
 
-    // Existing CEO gate retained for the CEO view. Owner-only features below
+    // CEO gate: password is verified server-side (/api/ceo/unlock). Owner-only features below
     // use a separate server-verified owner session.
     let restrictedUnlocked = false;
     function PasswordGate({ label, children }) {
       const [authed, setAuthed] = useState(restrictedUnlocked);
       const [pw, setPw] = useState("");
       const [err, setErr] = useState(false);
-      const tryUnlock = () => {
-        if (pw === "RTCS") { restrictedUnlocked = true; setAuthed(true); }
-        else setErr(true);
+      const tryUnlock = async () => {
+        try {
+          const r = await fetch("/api/ceo/unlock", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) });
+          if (r.ok) { restrictedUnlocked = true; setAuthed(true); }
+          else setErr(true);
+        } catch { setErr(true); }
       };
 
       if (!authed) {
@@ -1286,7 +1289,7 @@
       };
 
       if (loading) return <div style={{ padding: 80, textAlign: "center", color: C.muted }}>Loading team performance…</div>;
-      if (error || !data) return <div style={{ marginTop: 24, padding: 18, background: C.card, border: "1px solid " + C.border, borderLeft: "4px solid " + C.red, borderRadius: 10 }}><p style={{ color: C.red, fontSize: 13 }}>{error || "No data"}</p><a href="/owner-login.html" style={{color:C.black,fontSize:13}}>Set up or sign in to owner access</a></div>;
+      if (error || !data) return <div style={{ marginTop: 24, padding: 18, background: C.card, border: "1px solid " + C.border, borderLeft: "4px solid " + C.red, borderRadius: 10 }}><p style={{ color: C.red, fontSize: 13 }}>{error || "No data"}</p><a href="/owner-login.html" style={{color:C.black,fontSize:13}}>Sign in to owner access</a></div>;
 
       const totalEarned = data.employees.reduce((s, e) => s + e.earned, 0);
       const totalMax = data.employees.reduce((s, e) => s + e.max, 0);

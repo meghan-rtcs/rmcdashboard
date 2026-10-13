@@ -1,5 +1,5 @@
-// Owner credentials are deliberately stored only as a salted scrypt hash in
-// app_state. The session-signing key is process-local: a process restart is a
+// Owner credentials are stored only as a salted scrypt hash in app_state
+// (derived from the admin-set OWNER_PASSWORD env var). The session-signing key is process-local: a process restart is a
 // safe, conservative owner-session invalidation.
 import crypto from "crypto";
 import { getDb } from "./db.js";
@@ -29,10 +29,6 @@ function parseRecord(row) {
 
 function getRecord() {
   return parseRecord(getDb().prepare("SELECT value FROM app_state WHERE key = ?").get(OWNER_AUTH_KEY));
-}
-
-function hasCredentialRecord() {
-  return !!getDb().prepare("SELECT 1 FROM app_state WHERE key = ?").get(OWNER_AUTH_KEY);
 }
 
 function getGeneration() {
@@ -65,25 +61,22 @@ async function newRecord(password, generation) {
   return { salt: salt.toString("base64"), hash: hash.toString("base64"), generation };
 }
 
-export function ownerSetupRequired() {
-  return !hasCredentialRecord();
-}
-
-// The unique app_state key makes this atomic across concurrent setup requests:
-// exactly one INSERT succeeds and all others receive an already-configured result.
-export async function setInitialOwnerPassword(password) {
+// Owner access is admin-set: the password comes from the OWNER_PASSWORD
+// environment variable (/etc/rtcs/rmc.env) and there is no user-facing setup or
+// reset. At startup the stored hash is replaced if it no longer matches the
+// configured value; a change bumps the generation so old owner cookies die.
+export async function syncOwnerPassword(password) {
   if (!validOwnerPassword(password)) return { ok: false, reason: "invalid_password" };
-  // Hash outside SQLite's write transaction. The transaction chooses a fresh
-  // generation at commit time and protects the first-setup race.
+  if (await verifyOwnerPassword(password)) return { ok: true, changed: false };
   const record = await newRecord(password, 0);
   const db = getDb();
-  return db.transaction(() => {
-    if (hasCredentialRecord()) return { ok: false, reason: "already_configured" };
+  db.transaction(() => {
     record.generation = getGeneration() + 1;
     setGeneration(record.generation);
-    db.prepare("INSERT INTO app_state (key, value) VALUES (?, ?)").run(OWNER_AUTH_KEY, JSON.stringify(record));
-    return { ok: true };
+    db.prepare(`INSERT INTO app_state (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(OWNER_AUTH_KEY, JSON.stringify(record));
   })();
+  return { ok: true, changed: true };
 }
 
 export async function verifyOwnerPassword(password) {
@@ -130,18 +123,4 @@ export function validOwnerSession(token) {
   } catch {
     return false;
   }
-}
-
-// Reset removes the credential rather than installing a new one. The next
-// owner must complete the same first-run setup flow; incrementing generation
-// ensures every previously issued owner cookie immediately becomes unusable.
-export function clearOwnerPassword() {
-  const db = getDb();
-  const transaction = db.transaction(() => {
-    if (!hasCredentialRecord()) return false;
-    db.prepare("DELETE FROM app_state WHERE key = ?").run(OWNER_AUTH_KEY);
-    setGeneration(getGeneration() + 1);
-    return true;
-  });
-  return transaction();
 }

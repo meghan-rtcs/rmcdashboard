@@ -13,3 +13,5 @@ rmc-dashboard-starter/*.db-shm
 # Logs / OS noise
 *.log
 .DS_Store
+*.bak*
+*.replit-bak

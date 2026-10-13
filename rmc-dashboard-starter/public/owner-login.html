@@ -16,49 +16,21 @@
     <div class="eyebrow">RMC Dashboard</div><h1 id="title">Checking owner access…</h1>
     <p id="description">Please wait.</p><div id="fields"></div>
     <button id="btn" type="submit" disabled>Continue</button><div class="msg" id="msg" role="alert"></div>
-    <button class="link" id="forgot" type="button" hidden>Forgot owner password?</button>
   </form>
   <script>
-    const form=document.querySelector("#form"),title=document.querySelector("#title"),description=document.querySelector("#description"),fields=document.querySelector("#fields"),btn=document.querySelector("#btn"),msg=document.querySelector("#msg"),forgot=document.querySelector("#forgot");
-    let mode="login";
-    const errorMessage=(status,body)=>status===429?"Too many attempts. Try again later.":body?.error||"Something went wrong — try again.";
-    function render(nextMode){
-      mode=nextMode; msg.textContent="";
-      if(mode==="setup"){
-        title.textContent="Set up owner access"; description.textContent="Create the separate password used for owner-only KPI settings, frozen-quarter controls, and discretionary scorecards.";
-        fields.innerHTML='<input id="pw" type="password" autocomplete="new-password" placeholder="Owner password (12 characters minimum)" autofocus required /><input id="confirm" type="password" autocomplete="new-password" placeholder="Confirm owner password" required />';
-        btn.textContent="Set up owner access"; forgot.hidden=true;
-      }else if(mode==="reset"){
-        title.textContent="Reset owner access"; description.textContent="Verify the existing CEO View password, then explicitly confirm this reset. All owner sessions will be signed out.";
-        fields.innerHTML='<input id="ceoPw" type="password" autocomplete="current-password" placeholder="Existing CEO View password" autofocus required /><label class="check"><input id="confirmReset" type="checkbox" /> <span>I understand this clears owner access and signs out every owner session.</span></label>';
-        btn.textContent="Reset owner access"; forgot.hidden=true;
-      }else{
-        title.textContent="Owner sign in"; description.textContent="This unlocks owner-only KPI settings, frozen-quarter controls, and discretionary scorecards for this browser session.";
-        fields.innerHTML='<input id="pw" type="password" autocomplete="current-password" placeholder="Owner password" autofocus required />';
-        btn.textContent="Sign in as owner"; forgot.hidden=false;
-      }
-      btn.disabled=false;
-    }
-    async function loadStatus(){
-      btn.disabled=true;
-      try { const r=await fetch("/api/owner/status"); if(!r.ok) throw new Error(); const status=await r.json(); render(status.setupRequired?"setup":"login"); }
-      catch { title.textContent="Owner access unavailable";description.textContent="Unable to check owner access right now.";msg.textContent="Try refreshing this page."; }
-    }
-    forgot.addEventListener("click",()=>render("reset"));
+    const form=document.querySelector("#form"),btn=document.querySelector("#btn"),msg=document.querySelector("#msg");
+    document.querySelector("#title").textContent="Owner sign in";
+    document.querySelector("#description").textContent="This unlocks owner-only KPI settings, frozen-quarter controls, and discretionary scorecards for this browser session. The owner password is set by your administrator.";
+    document.querySelector("#fields").innerHTML='<input id="pw" type="password" autocomplete="current-password" placeholder="Owner password" autofocus required />';
+    btn.disabled=false;
     form.addEventListener("submit",async(e)=>{
       e.preventDefault();btn.disabled=true;msg.textContent="";
-      let url="/api/owner/login",body;
-      if(mode==="setup"){url="/api/owner/setup";body={password:document.querySelector("#pw").value,confirmPassword:document.querySelector("#confirm").value};}
-      else if(mode==="reset"){url="/api/owner/reset";body={ceoPassword:document.querySelector("#ceoPw").value,confirmReset:document.querySelector("#confirmReset").checked};}
-      else body={password:document.querySelector("#pw").value};
       try {
-        const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+        const r=await fetch("/api/owner/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:document.querySelector("#pw").value})});
         const result=await r.json().catch(()=>({}));
         if(!r.ok) throw {status:r.status,body:result};
-        if(mode==="reset"){render("setup");msg.style.color="#2D8C3E";msg.textContent="Owner access was reset. Set a new owner password.";return;}
         location.replace("/");
-      }catch(err){msg.style.color="#C0392B";msg.textContent=errorMessage(err.status,err.body);const input=fields.querySelector('input[type="password"]');if(input) input.select();btn.disabled=false;}
+      }catch(err){msg.textContent=err.status===429?"Too many attempts. Try again later.":err.body?.error||"Something went wrong — try again.";const i=document.querySelector("#pw");if(i) i.select();btn.disabled=false;}
     });
-    loadStatus();
   </script>
 </body></html>

@@ -6,11 +6,8 @@ import { getDb, query, run } from "./lib/db.js";
 import { syncAll } from "./lib/sync.js";
 import { normalizeRange } from "./lib/aggregator.js";
 import {
-  clearOwnerPassword,
   makeOwnerSession,
-  ownerSetupRequired,
-  setInitialOwnerPassword,
-  validOwnerPassword,
+  syncOwnerPassword,
   validOwnerSession,
   verifyOwnerPassword,
 } from "./lib/owner-auth.js";
@@ -34,10 +31,10 @@ const OWNER_COOKIE = "rmc_owner";
 const OWNER_SESSION_MAX_AGE = 8 * 60 * 60; // owner access expires the same day
 const COOKIE_ATTRS = "; HttpOnly; Path=/; SameSite=Lax; Secure";
 const ownerLoginAttempts = new Map();
-// This is the SHA-256 verifier for the pre-existing CEO View password. The
-// CEO screen remains unchanged; reset verification is moved server-side so a
-// caller cannot merely claim that it unlocked the client-side gate.
-const CEO_VIEW_PASSWORD_HASH = "069233e7e1a56a244a0a2f5b4a1a7b43dd29d2bb1c4d9a5398c7212a66419371";
+// Owner View and CEO View passwords are admin-set only, via env vars in
+// /etc/rtcs/rmc.env. Neither can be changed or reset from the UI.
+const OWNER_PASSWORD = process.env.OWNER_PASSWORD || "";
+const CEO_PASSWORD = process.env.CEO_PASSWORD || "";
 
 function safeEqual(a, b) {
   const ab = Buffer.from(String(a));
@@ -46,8 +43,8 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(ab, bb);
 }
 function validCeoViewPassword(password) {
-  const digest = crypto.createHash("sha256").update(String(password)).digest("hex");
-  return safeEqual(digest, CEO_VIEW_PASSWORD_HASH);
+  return !!CEO_PASSWORD && safeEqual(crypto.createHash("sha256").update(String(password)).digest("hex"),
+    crypto.createHash("sha256").update(CEO_PASSWORD).digest("hex"));
 }
 
 function getCookie(req, name) {
@@ -119,35 +116,10 @@ function clearOwnerAttempts(attempt) {
   ownerLoginAttempts.delete(attempt.ip);
 }
 
-// This endpoint intentionally returns only setup state and is public so the
-// owner-login page can decide whether to show setup or sign-in.
-app.get("/api/owner/status", (_req, res) => {
-  res.json({ setupRequired: ownerSetupRequired() });
-});
-
-app.post("/api/owner/setup", requireSameOrigin, async (req, res) => {
-  const attempt = ownerAttemptAllowed(req, res);
-  if (!attempt) return;
-  const password = String((req.body && req.body.password) || "");
-  const confirmation = String((req.body && req.body.confirmPassword) || "");
-  if (!validOwnerPassword(password) || !safeEqual(password, confirmation)) {
-    failedOwnerAttempt(attempt);
-    return res.status(400).json({ error: "Password must be at least 12 characters and match confirmation." });
-  }
-  const created = await setInitialOwnerPassword(password);
-  if (!created.ok && created.reason === "already_configured") {
-    return res.status(409).json({ error: "Owner access has already been configured. Sign in instead." });
-  }
-  if (!created.ok) return res.status(400).json({ error: "Password must be at least 12 characters." });
-  clearOwnerAttempts(attempt);
-  res.set("Set-Cookie", `${OWNER_COOKIE}=${makeOwnerSession(OWNER_SESSION_MAX_AGE)}; Max-Age=${OWNER_SESSION_MAX_AGE}${COOKIE_ATTRS}`);
-  res.status(201).json({ ok: true, expiresIn: OWNER_SESSION_MAX_AGE });
-});
-
 app.post("/api/owner/login", requireSameOrigin, async (req, res) => {
   const attempt = ownerAttemptAllowed(req, res);
   if (!attempt) return;
-  if (ownerSetupRequired()) return res.status(409).json({ error: "Owner access has not been set up yet." });
+  if (!OWNER_PASSWORD) return res.status(503).json({ error: "Owner access is not configured on the server." });
   const password = String((req.body && req.body.password) || "");
   if (!(await verifyOwnerPassword(password))) {
     failedOwnerAttempt(attempt);
@@ -156,25 +128,6 @@ app.post("/api/owner/login", requireSameOrigin, async (req, res) => {
   clearOwnerAttempts(attempt);
   res.set("Set-Cookie", `${OWNER_COOKIE}=${makeOwnerSession(OWNER_SESSION_MAX_AGE)}; Max-Age=${OWNER_SESSION_MAX_AGE}${COOKIE_ATTRS}`);
   res.json({ ok: true, expiresIn: OWNER_SESSION_MAX_AGE });
-});
-
-app.post("/api/owner/reset", requireSameOrigin, (req, res) => {
-  const attempt = ownerAttemptAllowed(req, res);
-  if (!attempt) return;
-  // The established CEO View credential is verified server-side. It is not an
-  // owner credential; no owner secret appears in config or source.
-  const ceoPassword = String((req.body && req.body.ceoPassword) || "");
-  if (!validCeoViewPassword(ceoPassword)) {
-    failedOwnerAttempt(attempt);
-    return res.status(401).json({ error: "CEO View password is incorrect." });
-  }
-  if (req.body?.confirmReset !== true) {
-    return res.status(400).json({ error: "Reset confirmation is required." });
-  }
-  if (!clearOwnerPassword()) return res.status(409).json({ error: "Owner access is already awaiting setup." });
-  clearOwnerAttempts(attempt);
-  res.set("Set-Cookie", `${OWNER_COOKIE}=; Max-Age=0${COOKIE_ATTRS}`);
-  res.json({ ok: true, setupRequired: true });
 });
 
 const PUBLIC_PATHS = new Set(["/login.html", "/owner-login.html", "/logo.png", "/favicon.ico"]);
@@ -194,6 +147,19 @@ app.use((req, res, next) => {
     return res.status(401).json({ error: "Authentication required" });
   }
   return res.redirect("/login.html");
+});
+
+// CEO View unlock: verified server-side against CEO_PASSWORD (behind the
+// dashboard session gate, rate-limited like owner login).
+app.post("/api/ceo/unlock", requireSameOrigin, (req, res) => {
+  const attempt = ownerAttemptAllowed(req, res);
+  if (!attempt) return;
+  if (!validCeoViewPassword((req.body && req.body.password) || "")) {
+    failedOwnerAttempt(attempt);
+    return res.status(401).json({ error: "Incorrect password" });
+  }
+  clearOwnerAttempts(attempt);
+  res.json({ ok: true });
 });
 
 // Behind the auth gate: only signed-in users can log out their session.
@@ -253,7 +219,7 @@ app.get("/api/dashboard", async (req, res) => {
 app.get("/api/drilldown/:key", async (req, res) => {
   try {
     const { getDrilldown } = await import("./lib/aggregator.js");
-    const dd = getTeamDrilldown(req.params.key, String(req.query.quarter || ""), String(req.query.propertyGroup || "configured"));
+    const dd = await getDrilldown(req.params.key, normalizeRange(String(req.query.range || "this_month")), String(req.query.propertyGroup || "configured"));
     if (!dd) return res.status(404).json({ error: "Unknown drilldown: " + req.params.key });
     res.json(dd);
   } catch (err) {
@@ -685,7 +651,16 @@ function scheduleNextQuarterSnapshot() {
 
 // Do not schedule external sync work when the app is imported by the isolated
 // HTTP auth tests. Normal application startup is unchanged.
+// Push the admin-set OWNER_PASSWORD into the stored hash before serving.
+async function applyOwnerPassword() {
+  if (!OWNER_PASSWORD) return console.error("[auth] OWNER_PASSWORD is not set — owner sign-in is disabled.");
+  const r = await syncOwnerPassword(OWNER_PASSWORD);
+  if (!r.ok) console.error("[auth] OWNER_PASSWORD is invalid (needs 12+ characters) — owner sign-in is disabled.");
+  else if (r.changed) console.log("[auth] Owner password updated from OWNER_PASSWORD; owner sessions reset.");
+}
+
 if (process.env.RMC_TEST_MODE !== "1") {
+  await applyOwnerPassword();
   setTimeout(scheduledSync, 5000);
   setInterval(scheduledSync, 2 * 60 * 60 * 1000);
   scheduleNextQuarterSnapshot();
@@ -694,4 +669,4 @@ if (process.env.RMC_TEST_MODE !== "1") {
   });
 }
 
-export { app };
+export { app, applyOwnerPassword };
