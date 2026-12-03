@@ -154,6 +154,28 @@ export function statusListed(status, list) {
   return (list || []).some((item) => String(item || "").trim().toLowerCase() === normalized);
 }
 
+const ADDRESS_WORDS = new Set(["avenue", "ave", "street", "st", "road", "rd", "drive", "dr", "lane", "ln", "court", "ct", "place", "pl", "boulevard", "blvd", "unit", "apt", "apartment", "the", "of"]);
+
+export function compactLabel(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+export function labelTokens(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").split(/\s+/).filter((token) => token && token.length > 1 && !ADDRESS_WORDS.has(token));
+}
+
+export function labelsMatch(row, exclusion) {
+  if (exclusion.unit_id && row.unit_id && String(exclusion.unit_id) === String(row.unit_id)) return true;
+  const needles = labelTokens([exclusion.property_name, exclusion.unit_name, exclusion.tenant_name].filter(Boolean).join(" "));
+  if (!needles.length) return false;
+  const hay = compactLabel([row.property_name, row.unit_name, row.unit, row.tenant_name].filter(Boolean).join(" "));
+  return needles.every((token) => hay.includes(compactLabel(token)));
+}
+
+export function formatMoney(value) {
+  return "$" + round(num(value), 2).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 export function isRentGlAccount(accountName, accounts) {
   const name = String(accountName || "").trim().toLowerCase();
   if (!name) return false;
@@ -167,10 +189,14 @@ export function exclusionMatchesCharge(charge, exclusion) {
   const property = String(exclusion.property_name || "").trim().toLowerCase();
   const chargeUnit = String(charge.unit_name || charge.unit || "").trim().toLowerCase();
   const chargeProperty = String(charge.property_name || "").trim().toLowerCase();
-  const idMatch = (unitId && unitId === String(charge.unit_id || "")) ||
-    (occupancyId && occupancyId === String(charge.occupancy_id || ""));
-  const nameMatch = unit && unit === chargeUnit && (!property || property === chargeProperty);
-  if (!idMatch && !nameMatch) return false;
+  const tenant = String(exclusion.tenant_name || "").trim().toLowerCase();
+  const chargeTenant = String(charge.tenant_name || "").trim().toLowerCase();
+  const checks = [];
+  if (unitId) checks.push(unitId === String(charge.unit_id || ""));
+  if (occupancyId) checks.push(occupancyId === String(charge.occupancy_id || ""));
+  if (unit) checks.push(unit === chargeUnit && (!property || property === chargeProperty));
+  if (tenant) checks.push(tenant === chargeTenant);
+  if (!checks.length || checks.some((ok) => !ok)) return false;
   const start = isoDate(exclusion.start_date);
   const end = isoDate(exclusion.end_date);
   const posted = isoDate(charge.charge_date);

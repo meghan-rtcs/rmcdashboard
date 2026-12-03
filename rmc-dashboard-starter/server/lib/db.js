@@ -445,8 +445,16 @@ function migrate() {
     CREATE TABLE IF NOT EXISTS vacancy_exclusions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       unit_id TEXT, property_name TEXT, unit_name TEXT,
-      start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+      start_date TEXT, end_date TEXT,
       note TEXT, created_at TEXT
+    );
+
+    -- Owner-marked commercial units. Buildings are mixed use, so a property
+    -- group cannot separate the commercial ground floor from the apartments.
+    CREATE TABLE IF NOT EXISTS commercial_units (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      unit_id TEXT, property_name TEXT, unit_name TEXT, tenant_name TEXT,
+      created_at TEXT
     );
   `);
 
@@ -463,6 +471,8 @@ function migrate() {
   addCol("vendors", "custom_fields", "TEXT");
   addCol("units", "rentable", "TEXT");
   addCol("kpi_config", "property_group_override", "TEXT");
+  addCol("units", "unit_type", "TEXT");
+  addCol("tenant_insurance", "unit_type", "TEXT");
   addCol("vendors", "tags", "TEXT");
   addCol("vendors", "insurance_exempt", "INTEGER");
   addCol("vendors", "exempt_tag", "TEXT");

@@ -16,6 +16,7 @@ export const DEFAULT_TEAM_SETTINGS = {
   exclude_evict_from_rent: true,
   commercial_tenant_type: "Commercial",
   commercial_tenant_statuses: ["Current"],
+  commercial_insurance_bonus: false,
   inspection_name_contains: "building walkthrough",
   inspection_completed_statuses: ["Done", "Completed", "Complete"],
   inspection_excluded_statuses: ["Scheduled", "Pending", "In Progress", "In-Progress", "New"],
@@ -41,8 +42,7 @@ export const DEFAULT_TEAM_SETTINGS = {
 export const REQUIRED_KPI_DEFAULTS = {
   pm_vacancy_days: { good: 30, better: 20, best: 10 },
   pm_owner_insurance: { good: 70, better: 80, best: 90 },
-  // Good 25% is the requested default. Better 40% and Best 50% are placeholders.
-  pm_inspections: { good: 25, better: 40, best: 50 },
+  pm_inspections: { good: 15, better: 20, best: 25 },
   mnt_wo_30days: { good: 80, better: 90, best: 95 },
   bk_delinquent_rent: { good: 10, better: 5, best: 2 },
 };

@@ -143,24 +143,24 @@ export async function syncAll() {
   try {
     const rows = await appfolio.unitDirectory();
     const dbi = getDb();
-    const upd = dbi.prepare("UPDATE units SET rentable = ?, tags = COALESCE(NULLIF(?, ''), tags) WHERE id = ?");
+    const upd = dbi.prepare("UPDATE units SET rentable = ?, tags = COALESCE(NULLIF(?, ''), tags), unit_type = COALESCE(NULLIF(?, ''), unit_type) WHERE id = ?");
     // Non-revenue units often don't appear on the rent roll at all, so insert
     // any directory-only units (they're excluded from occupancy math anyway,
     // but must exist for the Non-Revenue Units card/drilldown).
     const ins = dbi.prepare(
       `INSERT OR IGNORE INTO units (id, property_name, property_id, unit_name, address, city, state, zip,
-        market_rent, rent_status, occupancy_status, tags, rentable, synced_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`);
+        market_rent, rent_status, occupancy_status, tags, rentable, unit_type, synced_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`);
     let n = 0, added = 0;
     for (const r of rows) {
       if (!r.unit_id) continue;
       const id = String(r.unit_id);
-      const info = upd.run(r.rentable || "", r.unit_tags || "", id);
+      const info = upd.run(r.rentable || "", r.unit_tags || "", r.unit_type || "", id);
       if (info.changes === 0) {
         ins.run(id, r.property_name || "", r.property_id ? String(r.property_id) : "",
           r.unit_name || "", r.unit_address || "", r.unit_city || "", r.unit_state || "", r.unit_zip || "",
           r.market_rent ? parseFloat(r.market_rent) : null, r.rent_status || "",
-          r.unit_tags || "", r.rentable || "", synced_at);
+          r.unit_tags || "", r.rentable || "", r.unit_type || "", synced_at);
         added++;
       }
       n++;
@@ -560,10 +560,11 @@ export async function syncAll() {
       insurance_company: r.insurance_company_name || "",
       policy_number: r.insurance_policy_number || "",
       insurance_expiration: r.insurance_expiration || "",
+      unit_type: r.unit_type || "",
       synced_at,
     }));
     const cols = ["tenant_name","property_name","unit","tenant_type","commercial_lease_type",
-      "status","insurance_company","policy_number","insurance_expiration","synced_at"];
+      "status","insurance_company","policy_number","insurance_expiration","unit_type","synced_at"];
     if (mapped.length) upsertMany("tenant_insurance", mapped, cols);
     totalRecords += mapped.length;
     console.log(`[sync] Tenant insurance: ${mapped.length} tenants`);

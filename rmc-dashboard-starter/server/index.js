@@ -344,7 +344,8 @@ app.get("/api/team/config", requireOwner, async (req, res) => {
     });
     const rentExclusions = query("SELECT * FROM rent_exclusions ORDER BY id DESC");
     const vacancyExclusions = query("SELECT * FROM vacancy_exclusions ORDER BY id DESC");
-    res.json({ configs, roster, settings: getTeamSettings(), propertyGroups, vendorExemptionFields: [...vendorFields].sort(), vendorExemptionUnavailable: false, rentExclusions, vacancyExclusions });
+    const commercialUnits = query("SELECT * FROM commercial_units ORDER BY property_name, unit_name, id");
+    res.json({ configs, roster, settings: getTeamSettings(), propertyGroups, vendorExemptionFields: [...vendorFields].sort(), vendorExemptionUnavailable: false, rentExclusions, vacancyExclusions, commercialUnits });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -402,7 +403,7 @@ app.post("/api/owner/settings", requireSameOrigin, requireOwner, async (req, res
       if (!Number.isInteger(months) || months < 1 || months > 120) return res.status(400).json({ error: "Rent charge lookback must be 1 to 120 months." });
       patch.rent_charge_lookback_months = months;
     }
-    for (const key of ["exclude_evict_from_rent", "inspection_include_non_revenue"]) {
+    for (const key of ["exclude_evict_from_rent", "inspection_include_non_revenue", "commercial_insurance_bonus"]) {
       if (patch[key] != null) patch[key] = !!patch[key];
     }
     const settings = updateTeamSettings(patch);
@@ -531,16 +532,17 @@ function validIsoDate(value, required) {
 
 app.get("/api/team/units", requireOwner, (req, res) => {
   const q = "%" + String(req.query.q || "").trim() + "%";
-  res.json(query(`SELECT id, property_name, unit_name, occupancy_status FROM units
-    WHERE unit_name LIKE ? OR property_name LIKE ? OR id LIKE ?
-    ORDER BY property_name, unit_name LIMIT 30`, [q, q, q]));
+  res.json(query(`SELECT id, property_name, unit_name, tenant_name, occupancy_status FROM units
+    WHERE unit_name LIKE ? OR property_name LIKE ? OR tenant_name LIKE ? OR id LIKE ?
+    ORDER BY property_name, unit_name LIMIT 30`, [q, q, q, q]));
 });
 
 app.post("/api/team/rent-exclusions", requireSameOrigin, requireOwner, (req, res) => {
   const body = req.body || {};
   if (!validIsoDate(body.start_date, false) || !validIsoDate(body.end_date, false)) return res.status(400).json({ error: "Dates must be YYYY-MM-DD." });
+  if (body.end_date && !body.start_date) return res.status(400).json({ error: "End date needs a start date." });
   if (body.start_date && body.end_date && body.start_date > body.end_date) return res.status(400).json({ error: "Start date is after end date." });
-  if (!body.unit_id && !body.unit_name) return res.status(400).json({ error: "Unit is required." });
+  if (!body.unit_id && !body.unit_name && !body.tenant_name) return res.status(400).json({ error: "Unit or tenant is required." });
   const result = run(`INSERT INTO rent_exclusions (unit_id, occupancy_id, property_name, unit_name, tenant_name, start_date, end_date, note, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [body.unit_id || "", body.occupancy_id || "", body.property_name || "", body.unit_name || "", body.tenant_name || "",
@@ -555,14 +557,29 @@ app.delete("/api/team/rent-exclusions/:id", requireSameOrigin, requireOwner, (re
 
 app.post("/api/team/vacancy-exclusions", requireSameOrigin, requireOwner, (req, res) => {
   const body = req.body || {};
-  if (!validIsoDate(body.start_date, true) || !validIsoDate(body.end_date, true)) return res.status(400).json({ error: "Start and end dates are required." });
-  if (body.start_date > body.end_date) return res.status(400).json({ error: "Start date is after end date." });
+  if (!validIsoDate(body.start_date, false) || !validIsoDate(body.end_date, false)) return res.status(400).json({ error: "Dates must be YYYY-MM-DD." });
+  if (body.end_date && !body.start_date) return res.status(400).json({ error: "End date needs a start date." });
+  if (body.start_date && body.end_date && body.start_date > body.end_date) return res.status(400).json({ error: "Start date is after end date." });
   if (!body.unit_id && !body.unit_name) return res.status(400).json({ error: "Unit is required." });
   const result = run(`INSERT INTO vacancy_exclusions (unit_id, property_name, unit_name, start_date, end_date, note, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [body.unit_id || "", body.property_name || "", body.unit_name || "", body.start_date, body.end_date,
+    [body.unit_id || "", body.property_name || "", body.unit_name || "", body.start_date || "", body.end_date || "",
       String(body.note || "").slice(0, 120), new Date().toISOString()]);
   res.json({ ok: true, id: result.lastInsertRowid });
+});
+
+app.post("/api/team/commercial-units", requireSameOrigin, requireOwner, (req, res) => {
+  const body = req.body || {};
+  if (!body.unit_id && !body.unit_name) return res.status(400).json({ error: "Unit is required." });
+  const result = run(`INSERT INTO commercial_units (unit_id, property_name, unit_name, tenant_name, created_at)
+    VALUES (?, ?, ?, ?, ?)`,
+    [body.unit_id || "", body.property_name || "", body.unit_name || "", body.tenant_name || "", new Date().toISOString()]);
+  res.json({ ok: true, id: result.lastInsertRowid });
+});
+
+app.delete("/api/team/commercial-units/:id", requireSameOrigin, requireOwner, (req, res) => {
+  run("DELETE FROM commercial_units WHERE id = ?", [Number(req.params.id)]);
+  res.json({ ok: true });
 });
 
 app.delete("/api/team/vacancy-exclusions/:id", requireSameOrigin, requireOwner, (req, res) => {

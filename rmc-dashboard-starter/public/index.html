@@ -475,6 +475,7 @@
       const cols = drill.cols;
       const cell = (r, c) => {
         const v = r[c.key];
+        if (c.cents) return fmt.money2(v);
         if (c.money) return fmt.money(v);
         if (v == null || v === "") return "—";
         return String(v);
@@ -1034,10 +1035,16 @@
       good: { label: "Good", color: C.green, bg: "rgba(45,140,62,0.10)" },
       none: { label: "Below Good", color: C.red, bg: "rgba(196,58,48,0.08)" },
     };
+    const PERCENT_KPI_IDS = ["pm_owner_insurance", "pm_inspections", "mnt_clean_movein", "mnt_wo_30days", "mnt_util_bong", "mnt_util_scott", "bk_delinquent_rent", "bk_vendor_ins", "bk_renters_ins", "bk_commercial_ins"];
+    function displayUnit(k) {
+      const raw = String((k && k.unit) || "").trim();
+      if (PERCENT_KPI_IDS.includes(k && k.id) && /^(currency|\$|dollar|dollars|money|usd)$/i.test(raw)) return "percent";
+      return raw;
+    }
     function fmtKpiValue(v, unit) {
       if (v == null) return "—";
       if (unit === "percent") return fmt.pct(v);
-      if (unit === "currency") return fmt.money(v);
+      if (unit === "currency" || unit === "$") return fmt.money(v);
       if (unit === "days") return fmt.num(v) + " days";
       return fmt.num(v);
     }
@@ -1049,9 +1056,10 @@
       return <span style={{ fontSize: 10, fontWeight: 800, color: m.color, background: m.bg, border: "1px solid " + m.color + "44", borderRadius: 5, padding: "2px 7px", textTransform: "uppercase", letterSpacing: "0.05em" }}>{m.label}</span>;
     }
     function tiersText(k) {
+      const unit = displayUnit(k);
       const lower = k.direction === "lower_is_better" ? ((k.thresholdStrict || k.id === "bk_delinquent_rent") ? "< " : "≤ ") : "≥ ";
       const seg = (name, t) => t && t.threshold != null
-        ? name + " " + lower + fmtKpiValue(t.threshold, k.unit) + (t.payout ? " → " + fmt.money(t.payout) : "")
+        ? name + " " + lower + fmtKpiValue(t.threshold, unit) + (t.payout ? " → " + fmt.money(t.payout) : "")
         : null;
       return ["good", "better", "best"].map((n) => seg(n[0].toUpperCase() + n.slice(1), k.tiers[n])).filter(Boolean).join(" · ") || "Thresholds not set";
     }
@@ -1075,11 +1083,11 @@
             {k.dataQuality ? <div style={{ fontSize: 10.5, color: C.amber, marginTop: 2 }}>⚠ {k.dataQuality}</div> : null}
           </div>
           <div style={{ textAlign: "right", minWidth: 86 }}>
-            <div style={{ fontSize: 19, fontWeight: 300, color: C.black, fontVariantNumeric: "tabular-nums" }}>{k.active ? fmtKpiValue(k.value, k.unit) : "—"}</div>
+            <div style={{ fontSize: 19, fontWeight: 300, color: C.black, fontVariantNumeric: "tabular-nums" }}>{k.active ? fmtKpiValue(k.value, displayUnit(k)) : "—"}</div>
           </div>
           <div style={{ minWidth: 108, textAlign: "center" }}><TierBadge tier={k.tier} configured={k.configured} active={k.active} /></div>
           <div style={{ textAlign: "right", minWidth: 92 }}>
-            <div style={{ fontSize: 10.5, fontWeight: 600, color: C.muted }}>Even-weighted</div>
+            <div style={{ fontSize: 10.5, fontWeight: 600, color: C.muted }}>{k.countsTowardBonus === false ? "Tracking" : "Even-weighted"}</div>
             <div style={{ fontSize: 9.5, color: "#B8AF9C" }}>see employee payout</div>
           </div>
           {clickable && <span style={{ fontSize: 13, color: hover ? C.gold : "#CFC6B2" }}>›</span>}
@@ -1093,7 +1101,22 @@
       const [err, setErr] = useState(null);
       const [ovEmployee, setOvEmployee] = useState("");
       const [ovHours, setOvHours] = useState("");
-      const [exForm, setExForm] = useState({ unit_id: "", property_name: "", unit_name: "", start_date: "", end_date: "" });
+      const [exForm, setExForm] = useState({ unit_id: "", property_name: "", unit_name: "", tenant_name: "", start_date: "", end_date: "" });
+      const [unitQuery, setUnitQuery] = useState("");
+      const [unitHits, setUnitHits] = useState([]);
+      useEffect(() => {
+        const q = unitQuery.trim();
+        if (q.length < 2) { setUnitHits([]); return; }
+        const timer = setTimeout(() => {
+          fetch("/api/team/units?q=" + encodeURIComponent(q)).then((r) => r.ok ? r.json() : []).then(setUnitHits).catch(() => setUnitHits([]));
+        }, 200);
+        return () => clearTimeout(timer);
+      }, [unitQuery]);
+      const pickUnit = (unit) => {
+        setExForm((form) => ({ ...form, unit_id: unit.id, property_name: unit.property_name || "", unit_name: unit.unit_name || "", tenant_name: unit.tenant_name || "" }));
+        setUnitQuery("");
+        setUnitHits([]);
+      };
       const reloadCfg = () => fetch("/api/team/config").then(async (r) => { if (!r.ok) throw await saveError(r, "Could not load KPI configuration."); return r.json(); }).then(setCfg);
       const postExclusion = async (path, body) => {
         const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -1178,7 +1201,7 @@
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8 }}>
                     <div>
                       <span style={{ fontSize: 12.5, fontWeight: 700, color: C.black }}>{k.label}</span>
-                      <span style={{ fontSize: 10.5, color: C.muted, marginLeft: 8 }}>{k.department} · {k.direction === "lower_is_better" ? "lower is better" : "higher is better"} · {k.unit}</span>
+                      <span style={{ fontSize: 10.5, color: C.muted, marginLeft: 8 }}>{k.department} · {k.direction === "lower_is_better" ? "lower is better" : "higher is better"} · {displayUnit(k)}</span>
                     </div>
                     <label style={{ fontSize: 11, color: C.muted, display: "flex", alignItems: "center", gap: 5 }}>
                       <input type="checkbox" checked={!!k.active} onChange={(e) => setActive(k.id, e.target.checked)} /> Active
@@ -1224,6 +1247,7 @@
                   <label style={{ fontSize: 11, color: C.muted }}>Current statuses <input style={{...inp,width:200}} value={(cfg.settings.delinquency_current_statuses || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,delinquency_current_statuses:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
                   <label style={{ fontSize: 11, color: C.muted }}><input type="checkbox" checked={cfg.settings.exclude_evict_from_rent !== false} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,exclude_evict_from_rent:e.target.checked}}))} /> Exclude Evict</label>
                   <label style={{ fontSize: 11, color: C.muted }}>Commercial type <input style={{...inp,width:120}} value={cfg.settings.commercial_tenant_type || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,commercial_tenant_type:e.target.value}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}><input type="checkbox" checked={cfg.settings.commercial_insurance_bonus === true} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,commercial_insurance_bonus:e.target.checked}}))} /> Commercial insurance bonus</label>
                   <label style={{ fontSize: 11, color: C.muted }}>Inspection name <input style={{...inp,width:150}} value={cfg.settings.inspection_name_contains || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_name_contains:e.target.value}}))} /></label>
                   <label style={{ fontSize: 11, color: C.muted }}>Completed statuses <input style={{...inp,width:180}} value={(cfg.settings.inspection_completed_statuses || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_completed_statuses:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
                   <label style={{ fontSize: 11, color: C.muted }}>Open statuses <input style={{...inp,width:180}} value={(cfg.settings.inspection_excluded_statuses || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_excluded_statuses:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
@@ -1242,19 +1266,23 @@
                    </label>)}
                  </div> : null}
                 <div style={{marginTop:12,borderTop:"1px solid "+C.grid,paddingTop:9}}>
-                  <div style={{fontSize:11,fontWeight:700,color:C.black,marginBottom:6}}>Rent exclusions</div>
-                  <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:6}}>
-                    <input style={{...inp,width:90}} placeholder="Unit id" value={exForm.unit_id} onChange={(e) => setExForm(f => ({...f,unit_id:e.target.value}))} />
-                    <input style={{...inp,width:140}} placeholder="Property" value={exForm.property_name} onChange={(e) => setExForm(f => ({...f,property_name:e.target.value}))} />
-                    <input style={{...inp,width:80}} placeholder="Unit" value={exForm.unit_name} onChange={(e) => setExForm(f => ({...f,unit_name:e.target.value}))} />
-                    <input style={{...inp,width:120}} type="date" value={exForm.start_date} onChange={(e) => setExForm(f => ({...f,start_date:e.target.value}))} />
-                    <input style={{...inp,width:120}} type="date" value={exForm.end_date} onChange={(e) => setExForm(f => ({...f,end_date:e.target.value}))} />
-                    <button type="button" onClick={() => postExclusion("/api/team/rent-exclusions", exForm).catch((e) => setErr(e.message))} style={{background:C.bg,border:"1px solid "+C.border,borderRadius:6,padding:"4px 8px",fontSize:11}}>Add rent</button>
-                    <button type="button" onClick={() => postExclusion("/api/team/vacancy-exclusions", exForm).catch((e) => setErr(e.message))} style={{background:C.bg,border:"1px solid "+C.border,borderRadius:6,padding:"4px 8px",fontSize:11}}>Add vacancy</button>
+                  <div style={{fontSize:11,fontWeight:700,color:C.black,marginBottom:6}}>Unit</div>
+                  <input style={{...inp,width:260}} placeholder="Search unit or tenant" value={unitQuery} onChange={(e) => setUnitQuery(e.target.value)} />
+                  {unitHits.length ? <div style={{border:"1px solid "+C.border,borderRadius:6,marginTop:4,maxHeight:140,overflow:"auto"}}>{unitHits.map((unit) => <button type="button" key={unit.id} onClick={() => pickUnit(unit)} style={{display:"block",width:"100%",textAlign:"left",background:"#fff",border:0,borderBottom:"1px solid "+C.grid,padding:"6px 8px",fontSize:11,cursor:"pointer"}}>{[unit.property_name, unit.unit_name, unit.tenant_name].filter(Boolean).join(" · ")}</button>)}</div> : null}
+                  <div style={{fontSize:11,color:C.muted,marginTop:6}}>{[exForm.property_name, exForm.unit_name, exForm.tenant_name].filter(Boolean).join(" · ") || "No unit selected"}</div>
+                  <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:6}}>
+                    <input style={{...inp,width:130}} type="date" value={exForm.start_date} onChange={(e) => setExForm(f => ({...f,start_date:e.target.value}))} />
+                    <input style={{...inp,width:130}} type="date" value={exForm.end_date} onChange={(e) => setExForm(f => ({...f,end_date:e.target.value}))} />
+                    <button type="button" onClick={() => postExclusion("/api/team/rent-exclusions", exForm).catch((e) => setErr(e.message))} style={{background:C.bg,border:"1px solid "+C.border,borderRadius:6,padding:"4px 8px",fontSize:11}}>Add rent exclusion</button>
+                    <button type="button" onClick={() => postExclusion("/api/team/vacancy-exclusions", exForm).catch((e) => setErr(e.message))} style={{background:C.bg,border:"1px solid "+C.border,borderRadius:6,padding:"4px 8px",fontSize:11}}>Add vacancy exclusion</button>
+                    <button type="button" onClick={() => postExclusion("/api/team/commercial-units", exForm).catch((e) => setErr(e.message))} style={{background:C.bg,border:"1px solid "+C.border,borderRadius:6,padding:"4px 8px",fontSize:11}}>Mark commercial</button>
                   </div>
-                  {(cfg.rentExclusions || []).map((row) => <div key={"r"+row.id} style={{fontSize:11,color:C.muted,display:"flex",gap:8,marginTop:3}}><span>{[row.property_name, row.unit_name, row.unit_id, row.start_date, row.end_date].filter(Boolean).join(" · ")}</span><button type="button" onClick={() => deleteExclusion("/api/team/rent-exclusions", row.id).catch((e) => setErr(e.message))} style={{border:0,background:"transparent",color:C.red,cursor:"pointer"}}>Remove</button></div>)}
+                  <div style={{fontSize:11,fontWeight:700,color:C.black,margin:"10px 0 4px"}}>Rent exclusions</div>
+                  {(cfg.rentExclusions || []).map((row) => <div key={"r"+row.id} style={{fontSize:11,color:C.muted,display:"flex",gap:8,marginTop:3}}><span>{[row.tenant_name, row.property_name, row.unit_name, row.start_date, row.end_date].filter(Boolean).join(" · ") || row.unit_id}</span><button type="button" onClick={() => deleteExclusion("/api/team/rent-exclusions", row.id).catch((e) => setErr(e.message))} style={{border:0,background:"transparent",color:C.red,cursor:"pointer"}}>Remove</button></div>)}
                   <div style={{fontSize:11,fontWeight:700,color:C.black,margin:"8px 0 4px"}}>Vacancy exclusions</div>
-                  {(cfg.vacancyExclusions || []).map((row) => <div key={"v"+row.id} style={{fontSize:11,color:C.muted,display:"flex",gap:8,marginTop:3}}><span>{[row.property_name, row.unit_name, row.unit_id, row.start_date, row.end_date].filter(Boolean).join(" · ")}</span><button type="button" onClick={() => deleteExclusion("/api/team/vacancy-exclusions", row.id).catch((e) => setErr(e.message))} style={{border:0,background:"transparent",color:C.red,cursor:"pointer"}}>Remove</button></div>)}
+                  {(cfg.vacancyExclusions || []).map((row) => <div key={"v"+row.id} style={{fontSize:11,color:C.muted,display:"flex",gap:8,marginTop:3}}><span>{[row.property_name, row.unit_name, row.start_date, row.end_date].filter(Boolean).join(" · ") || "All dates"}</span><button type="button" onClick={() => deleteExclusion("/api/team/vacancy-exclusions", row.id).catch((e) => setErr(e.message))} style={{border:0,background:"transparent",color:C.red,cursor:"pointer"}}>Remove</button></div>)}
+                  <div style={{fontSize:11,fontWeight:700,color:C.black,margin:"8px 0 4px"}}>Commercial units</div>
+                  {(cfg.commercialUnits || []).map((row) => <div key={"c"+row.id} style={{fontSize:11,color:C.muted,display:"flex",gap:8,marginTop:3}}><span>{[row.property_name, row.unit_name, row.tenant_name].filter(Boolean).join(" · ")}</span><button type="button" onClick={() => deleteExclusion("/api/team/commercial-units", row.id).catch((e) => setErr(e.message))} style={{border:0,background:"transparent",color:C.red,cursor:"pointer"}}>Remove</button></div>)}
                 </div>
               </div>
               </fieldset>
