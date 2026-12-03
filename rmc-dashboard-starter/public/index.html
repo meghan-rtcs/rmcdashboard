@@ -1049,8 +1049,9 @@
       return <span style={{ fontSize: 10, fontWeight: 800, color: m.color, background: m.bg, border: "1px solid " + m.color + "44", borderRadius: 5, padding: "2px 7px", textTransform: "uppercase", letterSpacing: "0.05em" }}>{m.label}</span>;
     }
     function tiersText(k) {
+      const lower = k.direction === "lower_is_better" ? ((k.thresholdStrict || k.id === "bk_delinquent_rent") ? "< " : "≤ ") : "≥ ";
       const seg = (name, t) => t && t.threshold != null
-        ? name + " " + (k.direction === "lower_is_better" ? "≤ " : "≥ ") + fmtKpiValue(t.threshold, k.unit) + (t.payout ? " → " + fmt.money(t.payout) : "")
+        ? name + " " + lower + fmtKpiValue(t.threshold, k.unit) + (t.payout ? " → " + fmt.money(t.payout) : "")
         : null;
       return ["good", "better", "best"].map((n) => seg(n[0].toUpperCase() + n.slice(1), k.tiers[n])).filter(Boolean).join(" · ") || "Thresholds not set";
     }
@@ -1065,6 +1066,7 @@
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 13, fontWeight: 600, color: C.black, display: "flex", alignItems: "center", gap: 8 }}>
               {k.label}
+              {k.adjusted ? <span style={{ fontSize: 10, fontWeight: 700, color: C.amber, background: "rgba(216,146,26,0.12)", borderRadius: 4, padding: "1px 6px" }}>Adjusted</span> : null}
               {k.assignedName ? <span style={{ fontSize: 10, color: C.muted, fontWeight: 600, background: C.bg, borderRadius: 4, padding: "1px 6px" }}>{k.assignedName.split(" ")[0]}</span> : null}
             </div>
             <div style={{ fontSize: 10.5, color: C.muted, marginTop: 2 }}>{tiersText(k)}</div>
@@ -1091,6 +1093,18 @@
       const [err, setErr] = useState(null);
       const [ovEmployee, setOvEmployee] = useState("");
       const [ovHours, setOvHours] = useState("");
+      const [exForm, setExForm] = useState({ unit_id: "", property_name: "", unit_name: "", start_date: "", end_date: "" });
+      const reloadCfg = () => fetch("/api/team/config").then(async (r) => { if (!r.ok) throw await saveError(r, "Could not load KPI configuration."); return r.json(); }).then(setCfg);
+      const postExclusion = async (path, body) => {
+        const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        if (!res.ok) throw await saveError(res, "Exclusion was not saved.");
+        await reloadCfg();
+      };
+      const deleteExclusion = async (path, id) => {
+        const res = await fetch(path + "/" + id, { method: "DELETE" });
+        if (!res.ok) throw await saveError(res, "Exclusion was not removed.");
+        await reloadCfg();
+      };
       useEffect(() => {
         if (!ownerAuthorized) {
           setErr(OWNER_SIGN_IN_MESSAGE);
@@ -1202,7 +1216,18 @@
                   <label style={{ fontSize: 11, color: C.muted }}>Stretch $ <input style={inp} value={cfg.settings.stretch_bonus} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,stretch_bonus:e.target.value}}))} /></label>
                   {["good","better","best"].map(t => <label key={t} style={{ fontSize: 11, color: C.muted }}>{t} % <input style={{...inp,width:52}} value={Math.round((cfg.settings.tier_payouts[t] || 0) * 100)} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,tier_payouts:{...c.settings.tier_payouts,[t]:Number(e.target.value)/100}}}))} /></label>)}
                   <label style={{ fontSize: 11, color: C.muted }}>Bonus-eligible property group <select value={cfg.settings.bonus_eligible_property_group || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,bonus_eligible_property_group:e.target.value}}))} style={{...inp,width:190}}><option value="">All properties (default)</option>{(cfg.propertyGroups || []).map(g => <option key={g.id} value={g.id}>{g.label}</option>)}</select></label>
-                  <label style={{ fontSize: 11, color: C.muted }}>Vendor exemption field <select disabled={cfg.vendorExemptionUnavailable} value={cfg.settings.vendor_exemption_field || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,vendor_exemption_field:e.target.value}}))} style={{...inp,width:180,opacity:cfg.vendorExemptionUnavailable ? .65 : 1}}><option value="">{cfg.vendorExemptionUnavailable ? "Unavailable — vendor directory exposes no custom fields" : "None / use 10-year rule"}</option>{(cfg.vendorExemptionFields || []).map(f => <option key={f} value={f}>{f}</option>)}</select></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Vendor exempt tag <input style={{...inp,width:160}} value={cfg.settings.vendor_exempt_tag || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,vendor_exempt_tag:e.target.value}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Vendor exemption field <select value={cfg.settings.vendor_exemption_field || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,vendor_exemption_field:e.target.value}}))} style={{...inp,width:180}}><option value="">None</option>{(cfg.vendorExemptionFields || []).map(f => <option key={f} value={f}>{f}</option>)}</select></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>WO completion <select value={cfg.settings.wo_completion_stat || "average"} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,wo_completion_stat:e.target.value}}))} style={{...inp,width:100}}><option value="average">Average</option><option value="median">Median</option></select></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>WO assignees <input style={{...inp,width:140}} value={cfg.settings.wo_ttc_assignees || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,wo_ttc_assignees:e.target.value}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Rent GL <input style={{...inp,width:220}} value={(cfg.settings.rent_gl_accounts || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,rent_gl_accounts:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Current statuses <input style={{...inp,width:200}} value={(cfg.settings.delinquency_current_statuses || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,delinquency_current_statuses:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}><input type="checkbox" checked={cfg.settings.exclude_evict_from_rent !== false} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,exclude_evict_from_rent:e.target.checked}}))} /> Exclude Evict</label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Commercial type <input style={{...inp,width:120}} value={cfg.settings.commercial_tenant_type || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,commercial_tenant_type:e.target.value}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Inspection name <input style={{...inp,width:150}} value={cfg.settings.inspection_name_contains || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_name_contains:e.target.value}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Completed statuses <input style={{...inp,width:180}} value={(cfg.settings.inspection_completed_statuses || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_completed_statuses:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Open statuses <input style={{...inp,width:180}} value={(cfg.settings.inspection_excluded_statuses || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_excluded_statuses:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}><input type="checkbox" checked={cfg.settings.inspection_include_non_revenue !== false} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_include_non_revenue:e.target.checked}}))} /> Include non-revenue units</label>
                 </div>
                 <div style={{marginTop:10,display:"flex",gap:10,flexWrap:"wrap"}}>
                   {(cfg.roster || []).map(r => <label key={r.id} style={{fontSize:11,color:C.muted}}>{r.role} max $ <input style={inp} value={cfg.settings.discretionary_max_by_role?.[r.role] ?? 4000} onChange={e => setCfg(c => ({...c,settings:{...c.settings,discretionary_max_by_role:{...c.settings.discretionary_max_by_role,[r.role]:Number(e.target.value)}}}))} /></label>)}
@@ -1216,6 +1241,21 @@
                      <input style={{...inp,width:220}} placeholder={g.raw_label} value={g.display_name || ""} onChange={e => setGroupName(g.id,e.target.value)} />
                    </label>)}
                  </div> : null}
+                <div style={{marginTop:12,borderTop:"1px solid "+C.grid,paddingTop:9}}>
+                  <div style={{fontSize:11,fontWeight:700,color:C.black,marginBottom:6}}>Rent exclusions</div>
+                  <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:6}}>
+                    <input style={{...inp,width:90}} placeholder="Unit id" value={exForm.unit_id} onChange={(e) => setExForm(f => ({...f,unit_id:e.target.value}))} />
+                    <input style={{...inp,width:140}} placeholder="Property" value={exForm.property_name} onChange={(e) => setExForm(f => ({...f,property_name:e.target.value}))} />
+                    <input style={{...inp,width:80}} placeholder="Unit" value={exForm.unit_name} onChange={(e) => setExForm(f => ({...f,unit_name:e.target.value}))} />
+                    <input style={{...inp,width:120}} type="date" value={exForm.start_date} onChange={(e) => setExForm(f => ({...f,start_date:e.target.value}))} />
+                    <input style={{...inp,width:120}} type="date" value={exForm.end_date} onChange={(e) => setExForm(f => ({...f,end_date:e.target.value}))} />
+                    <button type="button" onClick={() => postExclusion("/api/team/rent-exclusions", exForm).catch((e) => setErr(e.message))} style={{background:C.bg,border:"1px solid "+C.border,borderRadius:6,padding:"4px 8px",fontSize:11}}>Add rent</button>
+                    <button type="button" onClick={() => postExclusion("/api/team/vacancy-exclusions", exForm).catch((e) => setErr(e.message))} style={{background:C.bg,border:"1px solid "+C.border,borderRadius:6,padding:"4px 8px",fontSize:11}}>Add vacancy</button>
+                  </div>
+                  {(cfg.rentExclusions || []).map((row) => <div key={"r"+row.id} style={{fontSize:11,color:C.muted,display:"flex",gap:8,marginTop:3}}><span>{[row.property_name, row.unit_name, row.unit_id, row.start_date, row.end_date].filter(Boolean).join(" · ")}</span><button type="button" onClick={() => deleteExclusion("/api/team/rent-exclusions", row.id).catch((e) => setErr(e.message))} style={{border:0,background:"transparent",color:C.red,cursor:"pointer"}}>Remove</button></div>)}
+                  <div style={{fontSize:11,fontWeight:700,color:C.black,margin:"8px 0 4px"}}>Vacancy exclusions</div>
+                  {(cfg.vacancyExclusions || []).map((row) => <div key={"v"+row.id} style={{fontSize:11,color:C.muted,display:"flex",gap:8,marginTop:3}}><span>{[row.property_name, row.unit_name, row.unit_id, row.start_date, row.end_date].filter(Boolean).join(" · ")}</span><button type="button" onClick={() => deleteExclusion("/api/team/vacancy-exclusions", row.id).catch((e) => setErr(e.message))} style={{border:0,background:"transparent",color:C.red,cursor:"pointer"}}>Remove</button></div>)}
+                </div>
               </div>
               </fieldset>
               {err ? <p style={{ color: C.red, fontSize: 12, marginTop: 10 }}>{err}</p> : null}

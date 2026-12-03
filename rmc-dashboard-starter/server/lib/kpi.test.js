@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { scoreTier, quarterBounds, incentiveShares } from "./kpi.js";
-import { computeTeamQuarter, getTeamDrilldown, getTeamQuarter, snapshotQuarter } from "./kpi.js";
+import { computeTeamQuarter, currentQuarter, getTeamDrilldown, getTeamQuarter, seedKpiConfig, snapshotQuarter } from "./kpi.js";
 import { vendorIsExempt } from "./aggregator.js";
 import { getDb, queryOne, run } from "./db.js";
-import { propertyGroupValues } from "./sync.js";
+import { observeNonRevenue, propertyGroupValues } from "./sync.js";
 import { DEFAULT_TEAM_SETTINGS, REQUIRED_KPI_DEFAULTS } from "./team-settings.js";
+import { completionStat, mapChargeDetailRow, vacancyGap } from "./team-metrics.js";
 
 test("lower-is-better delinquency thresholds award the highest met tier", () => {
   const tiers = Object.fromEntries(Object.entries(REQUIRED_KPI_DEFAULTS.bk_delinquent_rent)
@@ -19,7 +20,7 @@ test("lower-is-better delinquency thresholds award the highest met tier", () => 
 });
 
 test("inspection and program defaults match the approved values", () => {
-  assert.deepEqual(REQUIRED_KPI_DEFAULTS.pm_inspections, { good: 40, better: 50, best: 60 });
+  assert.deepEqual(REQUIRED_KPI_DEFAULTS.pm_inspections, { good: 25, better: 40, best: 50 });
   assert.deepEqual(DEFAULT_TEAM_SETTINGS.tier_payouts, { good: 0.5, better: 0.75, best: 1 });
   assert.equal(DEFAULT_TEAM_SETTINGS.quarterly_incentive, 1000);
   assert.equal(DEFAULT_TEAM_SETTINGS.discretionary_questions.length, 7);
@@ -184,4 +185,252 @@ test("property display names survive discovery replacement and invalid scopes fa
   assert.equal(kpi.propertyScope.valid, false);
   assert.equal(kpi.value, null);
   assert.match(kpi.dataQuality, /not present/);
+});
+
+function unscoped() {
+  run("INSERT INTO team_settings (key, value, updated_at) VALUES ('bonus_eligible_property_group', '\"\"', 'now') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+  run("UPDATE kpi_config SET property_group_override = NULL");
+  run("DELETE FROM quarter_results");
+}
+
+test("work order time to completion uses average or median and saved thresholds", () => {
+  getDb();
+  unscoped();
+  run("DELETE FROM work_orders");
+  run(`INSERT INTO work_orders (id, property_name, unit, description, assigned_user, created_date, completed_date) VALUES
+    ('a','P','1','A','Ada','2020-01-01','2020-01-02'),
+    ('b','P','2','B','Bea','2020-01-01','2020-01-11'),
+    ('c','P','3','C','Cy','2020-01-01','2020-01-31'),
+    ('neg','P','4','Neg','Ada','2020-02-01','2020-01-15'),
+    ('out','P','5','Out','Ada','2020-04-01','2020-05-01')`);
+  run(`INSERT INTO team_settings (key, value, updated_at) VALUES ('wo_completion_stat', '"average"', 'now')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
+  run("UPDATE kpi_config SET active = 1, tiers = ? WHERE id = 'mnt_wo_ttc'", [JSON.stringify({
+    good: { threshold: 12, payout: 0 }, better: { threshold: 5, payout: 0 }, best: { threshold: 2, payout: 0 },
+  })]);
+  assert.equal(completionStat([1, 10, 30], "average"), 13.7);
+  assert.equal(completionStat([1, 10, 30], "median"), 10);
+  let kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "mnt_wo_ttc");
+  assert.equal(kpi.value, 13.7);
+  assert.equal(kpi.tier, "none");
+  assert.equal(getTeamDrilldown("team_mnt_wo_ttc", "2020-Q1").rows.length, 3);
+  run(`UPDATE team_settings SET value = '"median"' WHERE key = 'wo_completion_stat'`);
+  kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "mnt_wo_ttc");
+  assert.equal(kpi.value, 10);
+  assert.equal(kpi.tier, "good");
+  run(`UPDATE team_settings SET value = '"Ada"' WHERE key = 'wo_ttc_assignees'`);
+  kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "mnt_wo_ttc");
+  assert.equal(kpi.value, 1);
+  run(`UPDATE team_settings SET value = '""' WHERE key = 'wo_ttc_assignees'`);
+});
+
+test("building inspections score the selected quarter as a percent of portfolio units", () => {
+  getDb();
+  unscoped();
+  for (const table of ["inspections", "units", "properties"]) run("DELETE FROM " + table);
+  run("INSERT INTO properties (id, property_name, unit_count) VALUES ('p1','One',3),('p2','Two',2),('p3','Three',1)");
+  run(`INSERT INTO units (id, property_id, property_name, unit_name, rentable) VALUES
+    ('i1','p1','One','1','Yes'),('i2','p1','One','2','Yes'),('i3','p1','One','3','No'),
+    ('i4','p2','Two','1','Yes'),('i5','p2','Two','2','Yes')`);
+  run(`INSERT INTO inspections (inspection_id, inspection_name, property_name, property_id, status, marked_done_on, inspected_on) VALUES
+    ('done','Building Walkthrough','One','p1','Completed','2020-02-15','2020-02-15'),
+    ('later','Building Walkthrough','Three','p3','Completed','2020-04-01','2020-04-01'),
+    ('sched','Building Walkthrough','Two','p2','Scheduled','','2020-02-20')`);
+  run("DELETE FROM app_state WHERE key = 'pm_inspections_percent_v1'");
+  run("UPDATE kpi_config SET tiers = ? WHERE id = 'pm_inspections'", [JSON.stringify({
+    good: { threshold: 40, payout: 0 }, better: { threshold: 50, payout: 0 }, best: { threshold: 60, payout: 0 },
+  })]);
+  seedKpiConfig();
+  const migrated = JSON.parse(queryOne("SELECT tiers, unit FROM kpi_config WHERE id = 'pm_inspections'").tiers);
+  assert.equal(migrated.good.threshold, 25);
+  assert.equal(migrated.better.threshold, 40);
+  assert.equal(migrated.best.threshold, 50);
+  assert.equal(queryOne("SELECT unit FROM kpi_config WHERE id = 'pm_inspections'").unit, "percent");
+  run("DELETE FROM app_state WHERE key = 'pm_inspections_percent_v1'");
+  run("UPDATE kpi_config SET tiers = ? WHERE id = 'pm_inspections'", [JSON.stringify({
+    good: { threshold: 22, payout: 0 }, better: { threshold: 33, payout: 0 }, best: { threshold: 44, payout: 0 },
+  })]);
+  seedKpiConfig();
+  assert.equal(JSON.parse(queryOne("SELECT tiers FROM kpi_config WHERE id = 'pm_inspections'").tiers).good.threshold, 22);
+  run("UPDATE kpi_config SET tiers = ? WHERE id = 'pm_inspections'", [JSON.stringify({
+    good: { threshold: 25, payout: 0 }, better: { threshold: 40, payout: 0 }, best: { threshold: 50, payout: 0 },
+  })]);
+  let kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "pm_inspections");
+  assert.equal(kpi.value, 60);
+  assert.equal(kpi.tier, "best");
+  let drill = getTeamDrilldown("team_pm_inspections", "2020-Q1");
+  assert.equal(drill.rows.length, 1);
+  assert.equal(drill.rows[0].unit_count, 3);
+  assert.match(drill.title, /3 of 5 = 60%/);
+  run(`INSERT INTO team_settings (key, value, updated_at) VALUES ('inspection_include_non_revenue', 'false', 'now')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
+  kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "pm_inspections");
+  assert.equal(kpi.value, 50);
+  drill = getTeamDrilldown("team_pm_inspections", "2020-Q1");
+  assert.equal(drill.rows[0].unit_count, 2);
+  assert.match(drill.title, /2 of 4 = 50%/);
+  run(`UPDATE team_settings SET value = 'true' WHERE key = 'inspection_include_non_revenue'`);
+});
+
+test("vendor exempt tag is removed from the in-scope insurance count", () => {
+  getDb();
+  unscoped();
+  run("DELETE FROM vendors");
+  const future = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const past = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  run(`INSERT INTO vendors (id, vendor_name, liability_expires, status, tags, insurance_exempt, exempt_tag) VALUES
+    ('v1','Tagged','${future}','active','No Insurance Needed',0,''),
+    ('v2','Flagged','${past}','active','',1,'No Insurance Needed'),
+    ('v3','Current','${future}','active','',0,''),
+    ('v4','Expired','${past}','active','',0,''),
+    ('v5','Hidden','${past}','do_not_use','No Insurance Needed',1,'No Insurance Needed')`);
+  const kpi = computeTeamQuarter(currentQuarter()).kpis.find((row) => row.id === "bk_vendor_ins");
+  assert.equal(kpi.value, 50);
+  assert.equal(kpi.inScope, 2);
+  assert.match(kpi.detail, /1 of 2 in scope; 2 exempt/);
+  const drill = getTeamDrilldown("team_bk_vendor_ins", currentQuarter());
+  assert.deepEqual(drill.rows.map((row) => row.vendor_name).sort(), ["Current", "Expired"]);
+  assert.match(drill.title, /2 in scope/);
+});
+
+test("commercial tenant insurance is tracked and expired renter policies are not covered", () => {
+  getDb();
+  unscoped();
+  run("DELETE FROM tenant_insurance");
+  const future = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const past = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  run(`INSERT INTO tenant_insurance (tenant_name, property_name, unit, tenant_type, status, insurance_expiration) VALUES
+    ('Com Current','P','1','Commercial','Current','${future}'),
+    ('Com Expired','P','2','Commercial','Current','${past}'),
+    ('Com None','P','3','Commercial','Current',''),
+    ('Res Current','P','4','Residential','Current','${future}'),
+    ('Res Expired','P','5','Residential','Current','${past}'),
+    ('Res None','P','6','Residential','Current',''),
+    ('Com Past','P','7','Commercial','Past','${future}')`);
+  const quarter = currentQuarter();
+  const commercial = computeTeamQuarter(quarter).kpis.find((row) => row.id === "bk_commercial_ins");
+  assert.equal(commercial.configured, false);
+  assert.equal(commercial.value, 33.3);
+  assert.match(commercial.detail, /1 current · 1 expired · 1 none/);
+  const commercialRows = getTeamDrilldown("team_bk_commercial_ins", quarter).rows;
+  assert.deepEqual(commercialRows.map((row) => row.coverage).sort(), ["current", "expired", "none"]);
+  const renters = computeTeamQuarter(quarter).kpis.find((row) => row.id === "bk_renters_ins");
+  assert.equal(renters.value, 33.3);
+  const rentersRows = getTeamDrilldown("team_bk_renters_ins", quarter).rows;
+  assert.equal(rentersRows.filter((row) => row.coverage === "current").length, 2);
+  assert.equal(rentersRows.filter((row) => row.coverage === "expired").length, 2);
+});
+
+test("delinquency is current-period unpaid over charged rent and drops evict and manual exclusions from both sides", () => {
+  getDb();
+  unscoped();
+  run("DELETE FROM rent_charges");
+  run("DELETE FROM rent_exclusions");
+  run(`INSERT INTO rent_charges (property_name, unit_name, unit_id, tenant_name, tenant_status, account_name, charge_date, charge_amount, unpaid_amount) VALUES
+    ('P','1','u1','Ada','Current','Rent','2020-02-01',1000,100),
+    ('P','2','u2','Bea','Past','Rent','2020-02-01',1000,1000),
+    ('P','3','u3','Cy','Evict','Rent','2020-02-01',500,500),
+    ('P','1','u1','Ada','Current','Utilities','2020-02-01',100,100),
+    ('P','1','u1','Ada','Current','Rent','2019-12-01',800,800),
+    ('P','5','u5','Eve','Current','Rent Income','2020-02-01',400,400),
+    ('P','8','u8','NoAmt','Current','Rent','2020-02-01',999,NULL)`);
+  run(`INSERT INTO team_settings (key, value, updated_at) VALUES ('exclude_evict_from_rent', 'true', 'now')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
+  let kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "bk_delinquent_rent");
+  assert.equal(kpi.value, 10);
+  assert.equal(kpi.tier, "none");
+  assert.equal(kpi.thresholdStrict, true);
+  assert.match(kpi.detail, /\$100 unpaid \/ \$1000 charged; excluded \$500/);
+  let drill = getTeamDrilldown("team_bk_delinquent_rent", "2020-Q1");
+  assert.equal(drill.rows.find((row) => row.tenant_name === "Cy").excluded, "Evict");
+  assert.equal(drill.rows.find((row) => row.tenant_name === "Bea").excluded, "Not current");
+  assert.equal(drill.rows.some((row) => row.account_name === "Utilities"), false);
+  assert.equal(drill.rows.reduce((sum, row) => sum + Number(row.excluded_amount || 0), 0), 500);
+  run(`INSERT INTO rent_charges (property_name, unit_name, unit_id, tenant_name, tenant_status, account_name, charge_date, charge_amount, unpaid_amount)
+       VALUES ('P','4','u4','Dee','Current','Rent','2020-02-01',200,0)`);
+  run("INSERT INTO rent_exclusions (unit_id, property_name, unit_name, start_date, end_date, created_at) VALUES ('u1','P','1','','','now')");
+  kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "bk_delinquent_rent");
+  assert.equal(kpi.value, 0);
+  assert.match(kpi.detail, /excluded \$600/);
+  run(`UPDATE team_settings SET value = 'false' WHERE key = 'exclude_evict_from_rent'`);
+  kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "bk_delinquent_rent");
+  assert.equal(kpi.value, 71.43);
+  assert.match(kpi.detail, /\$500 unpaid \/ \$700 charged; excluded \$100/);
+  run(`UPDATE team_settings SET value = ? WHERE key = 'rent_gl_accounts'`, [JSON.stringify(["Rent", "Rent Assistance Payment", "Rent Income"])]);
+  run(`UPDATE team_settings SET value = 'true' WHERE key = 'exclude_evict_from_rent'`);
+  run("DELETE FROM rent_exclusions");
+  kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "bk_delinquent_rent");
+  assert.equal(kpi.value, 31.25);
+  run(`UPDATE team_settings SET value = ? WHERE key = 'rent_gl_accounts'`, [JSON.stringify(["Rent", "Rent Assistance Payment"])]);
+});
+
+test("non-revenue dates and manual vacancy ranges are removed after a unit returns to revenue", () => {
+  getDb();
+  unscoped();
+  run("DELETE FROM non_revenue_periods");
+  const observed = observeNonRevenue([
+    { unit_id: "n1", property_name: "P", unit_name: "1", rentable: "No" },
+  ], "2020-06-01");
+  assert.equal(observed.sawDates, false);
+  observeNonRevenue([{ unit_id: "n1", property_name: "P", unit_name: "1", rentable: "No" }], "2020-06-05");
+  assert.equal(queryOne("SELECT COUNT(*) c FROM non_revenue_periods WHERE unit_id = 'n1'").c, 1);
+  observeNonRevenue([{ unit_id: "n1", property_name: "P", unit_name: "1", rentable: "Yes" }], "2020-06-10");
+  assert.equal(queryOne("SELECT end_date, source FROM non_revenue_periods WHERE unit_id = 'n1'").end_date, "2020-06-09");
+  const dated = observeNonRevenue([{
+    unit_id: "n2", property_name: "P", unit_name: "2", rentable: "Yes",
+    non_revenue_start: "2020-01-01", non_revenue_end: "2020-01-15",
+  }], "2020-08-01");
+  assert.equal(dated.sawDates, true);
+  observeNonRevenue([{ unit_id: "n2", property_name: "P", unit_name: "2", rentable: "Yes" }], "2020-08-02");
+  assert.equal(queryOne("SELECT end_date FROM non_revenue_periods WHERE unit_id = 'n2' AND source = 'appfolio'").end_date, "2020-01-15");
+  const overlap = vacancyGap("2020-01-01", "2020-01-31", [
+    { start_date: "2020-01-01", end_date: "2020-01-10" },
+    { start_date: "2020-01-05", end_date: "2020-01-10" },
+  ]);
+  assert.equal(overlap.excludedDays, 10);
+  assert.equal(overlap.days, 20);
+
+  for (const table of ["lease_history", "units", "non_revenue_periods", "vacancy_exclusions", "quarter_results"]) run("DELETE FROM " + table);
+  run("INSERT INTO units (id, property_id, property_name, unit_name, rentable) VALUES ('u9','p9','Elm','9','Yes')");
+  run(`INSERT INTO lease_history (unit_id, property_name, unit_name, tenant_name, move_in, move_out) VALUES
+    ('u9','Elm','9','Old','2019-06-01','2020-01-01'),
+    ('u9','Elm','9','New','2020-01-31','')`);
+  assert.equal(computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "pm_vacancy_days").value, 30);
+  snapshotQuarter("2020-Q1", true);
+  const stored = queryOne("SELECT payload FROM quarter_results WHERE quarter = '2020-Q1'").payload;
+  assert.equal(JSON.parse(stored).kpis.find((row) => row.id === "pm_vacancy_days").value, 30);
+  run(`INSERT INTO non_revenue_periods (unit_id, property_name, unit_name, start_date, end_date, source, observed_at)
+       VALUES ('u9','Elm','9','2020-01-01','2020-01-10','appfolio','2020-02-01')`);
+  run(`INSERT INTO vacancy_exclusions (unit_id, property_name, unit_name, start_date, end_date, created_at)
+       VALUES ('u9','Elm','9','2020-01-01','2020-01-10','now')`);
+  const viewed = getTeamQuarter("2020-Q1");
+  assert.equal(queryOne("SELECT payload FROM quarter_results WHERE quarter = '2020-Q1'").payload, stored);
+  const vacancy = viewed.kpis.find((row) => row.id === "pm_vacancy_days");
+  assert.equal(vacancy.value, 20);
+  assert.equal(vacancy.adjusted, true);
+  assert.equal(vacancy.tier, "better");
+  const storedKpis = JSON.parse(stored).kpis;
+  for (const row of storedKpis) {
+    if (row.id === "pm_vacancy_days") continue;
+    assert.equal(viewed.kpis.find((item) => item.id === row.id).value, row.value);
+  }
+  const lines = viewed.employees.flatMap((employee) => employee.breakdown).filter((line) => line.kpi.startsWith("Vacancy Time"));
+  assert.ok(lines.length >= 1);
+  assert.ok(lines.every((line) => line.tier === "better"));
+  const drill = getTeamDrilldown("team_pm_vacancy_days", "2020-Q1");
+  assert.equal(drill.rows[0].gap_days, 20);
+  assert.equal(drill.rows[0].excluded_days, 10);
+  assert.equal(drill.adjusted, true);
+});
+
+test("charge detail rows keep an unpaid amount when only charge and paid amounts are present", () => {
+  const row = mapChargeDetailRow({
+    charge_amount: "1,000.00", paid_amount: "250", account_name: "Rent",
+    charge_date: "2020-02-01T00:00:00Z", tenant_status: "3", unit_id: 9,
+  });
+  assert.equal(row.charge_amount, 1000);
+  assert.equal(row.unpaid_amount, 750);
+  assert.equal(row.tenant_status, "Evict");
+  assert.equal(row.unit_id, "9");
+  assert.equal(row.charge_date, "2020-02-01");
 });

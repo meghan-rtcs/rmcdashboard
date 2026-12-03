@@ -403,6 +403,51 @@ function migrate() {
       updated_at TEXT NOT NULL,
       PRIMARY KEY (quarter, employee_id)
     );
+
+    -- Rent charges posted in the synced lookback (charge_detail). Delinquent
+    -- rent for a quarter is unpaid ÷ charged for that quarter.
+    CREATE TABLE IF NOT EXISTS rent_charges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      property_name TEXT, property_id TEXT,
+      unit_name TEXT, unit_id TEXT,
+      occupancy_id TEXT, tenant_name TEXT, tenant_status TEXT,
+      account_name TEXT, charge_date TEXT,
+      charge_amount REAL DEFAULT 0,
+      unpaid_amount REAL,
+      synced_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_rent_charges_date ON rent_charges(charge_date);
+    CREATE INDEX IF NOT EXISTS idx_rent_charges_unit ON rent_charges(unit_id);
+
+    -- Non-revenue windows. AppFolio dates are stored when the directory row
+    -- exposes them. Otherwise each sync records the days a unit is observed
+    -- with rentable = No, and closes the window when it returns to revenue.
+    CREATE TABLE IF NOT EXISTS non_revenue_periods (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      unit_id TEXT NOT NULL,
+      property_name TEXT, unit_name TEXT,
+      start_date TEXT NOT NULL,
+      end_date TEXT,
+      source TEXT NOT NULL,
+      observed_at TEXT,
+      UNIQUE(unit_id, start_date, source)
+    );
+
+    -- Owner-entered rent charges that should leave both sides of the
+    -- delinquency ratio, and vacancy days that should not count.
+    CREATE TABLE IF NOT EXISTS rent_exclusions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      unit_id TEXT, occupancy_id TEXT,
+      property_name TEXT, unit_name TEXT, tenant_name TEXT,
+      start_date TEXT, end_date TEXT,
+      note TEXT, created_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS vacancy_exclusions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      unit_id TEXT, property_name TEXT, unit_name TEXT,
+      start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+      note TEXT, created_at TEXT
+    );
   `);
 
   // Additive columns on existing tables (ignore "duplicate column" errors).
@@ -418,6 +463,9 @@ function migrate() {
   addCol("vendors", "custom_fields", "TEXT");
   addCol("units", "rentable", "TEXT");
   addCol("kpi_config", "property_group_override", "TEXT");
+  addCol("vendors", "tags", "TEXT");
+  addCol("vendors", "insurance_exempt", "INTEGER");
+  addCol("vendors", "exempt_tag", "TEXT");
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────

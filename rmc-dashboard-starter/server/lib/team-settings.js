@@ -8,6 +8,19 @@ export const DEFAULT_TEAM_SETTINGS = {
   tier_payouts: { good: 0.5, better: 0.75, best: 1 },
   bonus_eligible_property_group: "",
   vendor_exemption_field: "",
+  vendor_exempt_tag: "No Insurance Needed",
+  wo_completion_stat: "average",
+  wo_ttc_assignees: "",
+  rent_gl_accounts: ["Rent", "Rent Assistance Payment"],
+  delinquency_current_statuses: ["Current", "Notice", "Notice-Rented"],
+  exclude_evict_from_rent: true,
+  commercial_tenant_type: "Commercial",
+  commercial_tenant_statuses: ["Current"],
+  inspection_name_contains: "building walkthrough",
+  inspection_completed_statuses: ["Done", "Completed", "Complete"],
+  inspection_excluded_statuses: ["Scheduled", "Pending", "In Progress", "In-Progress", "New"],
+  inspection_include_non_revenue: true,
+  rent_charge_lookback_months: 24,
   discretionary_max_by_role: {
     "Senior Property Manager": 4000,
     "Maintenance Coordinator": 4000,
@@ -28,7 +41,8 @@ export const DEFAULT_TEAM_SETTINGS = {
 export const REQUIRED_KPI_DEFAULTS = {
   pm_vacancy_days: { good: 30, better: 20, best: 10 },
   pm_owner_insurance: { good: 70, better: 80, best: 90 },
-  pm_inspections: { good: 40, better: 50, best: 60 },
+  // Good 25% is the requested default. Better 40% and Best 50% are placeholders.
+  pm_inspections: { good: 25, better: 40, best: 50 },
   mnt_wo_30days: { good: 80, better: 90, best: 95 },
   bk_delinquent_rent: { good: 10, better: 5, best: 2 },
 };
