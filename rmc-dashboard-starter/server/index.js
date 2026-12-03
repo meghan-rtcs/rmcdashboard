@@ -342,7 +342,10 @@ app.get("/api/team/config", requireOwner, async (req, res) => {
     query("SELECT custom_fields FROM vendors WHERE custom_fields != ''").forEach((r) => {
       try { Object.keys(JSON.parse(r.custom_fields || "{}")).forEach((k) => vendorFields.add(k)); } catch {}
     });
-    res.json({ configs, roster, settings: getTeamSettings(), propertyGroups, vendorExemptionFields: [...vendorFields].sort(), vendorExemptionUnavailable: vendorFields.size === 0 });
+    const rentExclusions = query("SELECT * FROM rent_exclusions ORDER BY id DESC");
+    const vacancyExclusions = query("SELECT * FROM vacancy_exclusions ORDER BY id DESC");
+    const commercialUnits = query("SELECT * FROM commercial_units ORDER BY property_name, unit_name, id");
+    res.json({ configs, roster, settings: getTeamSettings(), propertyGroups, vendorExemptionFields: [...vendorFields].sort(), vendorExemptionUnavailable: false, rentExclusions, vacancyExclusions, commercialUnits });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -381,6 +384,27 @@ app.post("/api/owner/settings", requireSameOrigin, requireOwner, async (req, res
     if (patch.bonus_eligible_property_group &&
       !query("SELECT id FROM property_groups WHERE id = ?", [patch.bonus_eligible_property_group]).length) {
       return res.status(400).json({ error: "Selected property group was not discovered in the verified AppFolio property directory" });
+    }
+    const listSetting = (value) => Array.isArray(value)
+      ? value.map((item) => String(item).trim()).filter(Boolean)
+      : String(value || "").split(",").map((item) => item.trim()).filter(Boolean);
+    for (const key of ["rent_gl_accounts", "delinquency_current_statuses", "commercial_tenant_statuses", "inspection_completed_statuses", "inspection_excluded_statuses"]) {
+      if (patch[key] != null) patch[key] = listSetting(patch[key]);
+    }
+    if (patch.rent_gl_accounts && !patch.rent_gl_accounts.length) return res.status(400).json({ error: "At least one rent GL account is required." });
+    if (patch.wo_completion_stat != null && !["average", "median"].includes(patch.wo_completion_stat)) {
+      return res.status(400).json({ error: "Work order completion stat must be average or median." });
+    }
+    if (patch.vendor_exempt_tag != null && (typeof patch.vendor_exempt_tag !== "string" || patch.vendor_exempt_tag.trim().length > 80)) {
+      return res.status(400).json({ error: "Vendor exempt tag must be 80 characters or fewer." });
+    }
+    if (patch.rent_charge_lookback_months != null) {
+      const months = Number(patch.rent_charge_lookback_months);
+      if (!Number.isInteger(months) || months < 1 || months > 120) return res.status(400).json({ error: "Rent charge lookback must be 1 to 120 months." });
+      patch.rent_charge_lookback_months = months;
+    }
+    for (const key of ["exclude_evict_from_rent", "inspection_include_non_revenue", "commercial_insurance_bonus"]) {
+      if (patch[key] != null) patch[key] = !!patch[key];
     }
     const settings = updateTeamSettings(patch);
     clearDashboardCache();
@@ -499,6 +523,68 @@ app.post("/api/team/property-group-label", requireSameOrigin, requireOwner, (req
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+function validIsoDate(value, required) {
+  if (!value) return !required;
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(value));
+}
+
+app.get("/api/team/units", requireOwner, (req, res) => {
+  const q = "%" + String(req.query.q || "").trim() + "%";
+  res.json(query(`SELECT id, property_name, unit_name, tenant_name, occupancy_status FROM units
+    WHERE unit_name LIKE ? OR property_name LIKE ? OR tenant_name LIKE ? OR id LIKE ?
+    ORDER BY property_name, unit_name LIMIT 30`, [q, q, q, q]));
+});
+
+app.post("/api/team/rent-exclusions", requireSameOrigin, requireOwner, (req, res) => {
+  const body = req.body || {};
+  if (!validIsoDate(body.start_date, false) || !validIsoDate(body.end_date, false)) return res.status(400).json({ error: "Dates must be YYYY-MM-DD." });
+  if (body.end_date && !body.start_date) return res.status(400).json({ error: "End date needs a start date." });
+  if (body.start_date && body.end_date && body.start_date > body.end_date) return res.status(400).json({ error: "Start date is after end date." });
+  if (!body.unit_id && !body.unit_name && !body.tenant_name) return res.status(400).json({ error: "Unit or tenant is required." });
+  const result = run(`INSERT INTO rent_exclusions (unit_id, occupancy_id, property_name, unit_name, tenant_name, start_date, end_date, note, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [body.unit_id || "", body.occupancy_id || "", body.property_name || "", body.unit_name || "", body.tenant_name || "",
+      body.start_date || "", body.end_date || "", String(body.note || "").slice(0, 120), new Date().toISOString()]);
+  res.json({ ok: true, id: result.lastInsertRowid });
+});
+
+app.delete("/api/team/rent-exclusions/:id", requireSameOrigin, requireOwner, (req, res) => {
+  run("DELETE FROM rent_exclusions WHERE id = ?", [Number(req.params.id)]);
+  res.json({ ok: true });
+});
+
+app.post("/api/team/vacancy-exclusions", requireSameOrigin, requireOwner, (req, res) => {
+  const body = req.body || {};
+  if (!validIsoDate(body.start_date, false) || !validIsoDate(body.end_date, false)) return res.status(400).json({ error: "Dates must be YYYY-MM-DD." });
+  if (body.end_date && !body.start_date) return res.status(400).json({ error: "End date needs a start date." });
+  if (body.start_date && body.end_date && body.start_date > body.end_date) return res.status(400).json({ error: "Start date is after end date." });
+  if (!body.unit_id && !body.unit_name) return res.status(400).json({ error: "Unit is required." });
+  const result = run(`INSERT INTO vacancy_exclusions (unit_id, property_name, unit_name, start_date, end_date, note, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [body.unit_id || "", body.property_name || "", body.unit_name || "", body.start_date || "", body.end_date || "",
+      String(body.note || "").slice(0, 120), new Date().toISOString()]);
+  res.json({ ok: true, id: result.lastInsertRowid });
+});
+
+app.post("/api/team/commercial-units", requireSameOrigin, requireOwner, (req, res) => {
+  const body = req.body || {};
+  if (!body.unit_id && !body.unit_name) return res.status(400).json({ error: "Unit is required." });
+  const result = run(`INSERT INTO commercial_units (unit_id, property_name, unit_name, tenant_name, created_at)
+    VALUES (?, ?, ?, ?, ?)`,
+    [body.unit_id || "", body.property_name || "", body.unit_name || "", body.tenant_name || "", new Date().toISOString()]);
+  res.json({ ok: true, id: result.lastInsertRowid });
+});
+
+app.delete("/api/team/commercial-units/:id", requireSameOrigin, requireOwner, (req, res) => {
+  run("DELETE FROM commercial_units WHERE id = ?", [Number(req.params.id)]);
+  res.json({ ok: true });
+});
+
+app.delete("/api/team/vacancy-exclusions/:id", requireSameOrigin, requireOwner, (req, res) => {
+  run("DELETE FROM vacancy_exclusions WHERE id = ?", [Number(req.params.id)]);
+  res.json({ ok: true });
 });
 
 // Per-employee per-quarter scheduled-hours override (utilization denominator)

@@ -5,6 +5,11 @@
 // payouts is hardcoded here — all definitions live in kpi_config / kpi_roster.
 import { query, queryOne, run } from "./db.js";
 import { DEFAULT_TEAM_SETTINGS, REQUIRED_KPI_DEFAULTS } from "./team-settings.js";
+import {
+  assigneeMatches, average, completionStat, countableVacancyDays, formatMoney, inspectionCredit,
+  inspectionIsCompleted, insuranceBucket, insuranceRate, isoDate, labelsMatch, statusListed,
+  summarizeRentCharges, vacancyGap, vendorInsuranceSummary, workOrderDays,
+} from "./team-metrics.js";
 
 const num = (v) => (v == null || isNaN(v) ? 0 : Number(v));
 const round = (v, d = 1) => {
@@ -184,10 +189,10 @@ export function seedKpiConfig() {
         "Not yet configured — thresholds pending from client.",
         "department", null, "AppFolio", "lower_is_better", "days", NULL_TIERS, 0, 4],
       // Property Management — individual (John; Scott/Bong are contributors)
-      ["pm_inspections", "Property Management", "Building Inspections (Units Inspected)",
-        "Average units inspected per month from Building Walkthroughs. John is accountable; Scott and Bong contribute.",
-        "individual", "john", "AppFolio inspection_detail report", "higher_is_better", "count",
-        T(40, 50, 60, 0, 0, 0), 1, 5],
+      ["pm_inspections", "Property Management", "Building Inspections",
+        "Percent of portfolio units with a completed building walkthrough in the quarter.",
+        "individual", "john", "AppFolio inspection_detail report", "higher_is_better", "percent",
+        T(15, 20, 25, 0, 0, 0), 1, 5],
       // Maintenance — department
       ["mnt_clean_movein", "Maintenance", "Move-ins with no work orders",
         "Percent of bonus-eligible-group move-ins with zero non-turnover work orders in the first 30 days.",
@@ -198,8 +203,8 @@ export function seedKpiConfig() {
         "department", null, "AppFolio work orders", "higher_is_better", "percent",
         T(80, 90, 95, 0, 0, 0), 1, 2],
       ["mnt_wo_ttc", "Maintenance", "Work Order Time to Completion",
-        "Not yet configured — thresholds pending from client.",
-        "department", null, "AppFolio work order timestamps", "lower_is_better", "days", NULL_TIERS, 0, 3],
+        "Average or median days from created to completed for work orders completed in the quarter.",
+        "department", null, "AppFolio work order timestamps", "lower_is_better", "days", NULL_TIERS, 1, 3],
       // Maintenance — individual (per tech)
       ["mnt_util_bong", "Maintenance", "Billable Hours Utilization — Bong",
         "(AppFolio billable + approved other billable) / (scheduled − PTO/sick). Scored independently per tech.",
@@ -217,8 +222,11 @@ export function seedKpiConfig() {
         "Percent of active vendors (do-not-use excluded) with an unexpired liability policy.",
         "department", null, "AppFolio vendor directory", "higher_is_better", "percent", NULL_TIERS, 1, 2],
       ["bk_renters_ins", "Bookkeeping", "Renter's Insurance Tracking %",
-        "Percent of current tenants with a renter's insurance policy on file.",
+        "Percent of current tenants whose renter's insurance expiration is still in the future.",
         "department", null, "AppFolio tenant directory", "higher_is_better", "percent", NULL_TIERS, 1, 3],
+      ["bk_commercial_ins", "Bookkeeping", "Commercial Tenant Insurance %",
+        "Percent of current commercial tenants with unexpired insurance.",
+        "department", null, "AppFolio tenant directory", "higher_is_better", "percent", T(75, 85, 95, 0, 0, 0), 1, 4],
     ];
     for (const [id, dept, label, desc, scope, assigned, src, dir, unit, tiers, active, sort] of rows) {
       run(`INSERT INTO kpi_config (id, department, label, description, scope, assigned_to, data_source, direction, unit, tiers, active, effective_quarter, sort)
@@ -241,43 +249,196 @@ export function seedKpiConfig() {
     }
     run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('kpi_thresholds_v2', '1')");
   }
-  run("UPDATE kpi_config SET label = ?, description = ?, assigned_to = 'john' WHERE id = 'pm_inspections'",
-    ["Building Inspections (Units / Month)", "Average units inspected each month from Building Walkthroughs. John is accountable; Scott and Bong are contributors."]);
+  run("UPDATE kpi_config SET label = ?, description = ?, unit = 'percent', assigned_to = 'john' WHERE id = 'pm_inspections'",
+    ["Building Inspections", "Percent of portfolio units with a completed building walkthrough in the quarter."]);
   run("UPDATE kpi_config SET label = ?, description = ? WHERE id = 'mnt_clean_movein'",
     ["Move-ins with no work orders", "Percent of counted move-ins with zero non-turnover work orders in the first 30 days. Property scope follows this KPI's override or inherits the global setting."]);
+  run("UPDATE kpi_config SET description = ? WHERE id = 'bk_renters_ins'",
+    ["Percent of current tenants whose renter's insurance expiration is still in the future."]);
+  run("UPDATE kpi_config SET description = ? WHERE id = 'bk_delinquent_rent'",
+    ["Current-period unpaid rent divided by current-period charged rent for current tenants."]);
+  if (!one("SELECT id FROM kpi_config WHERE id = 'bk_commercial_ins'").id) {
+    run(`INSERT INTO kpi_config (id, department, label, description, scope, assigned_to, data_source, direction, unit, tiers, active, effective_quarter, sort)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ["bk_commercial_ins", "Bookkeeping", "Commercial Tenant Insurance %",
+        "Percent of current commercial tenants with unexpired insurance.",
+        "department", null, "AppFolio tenant directory", "higher_is_better", "percent", T(75, 85, 95, 0, 0, 0), 1, "2026-Q3", 4]);
+  }
+  if (!one("SELECT value FROM app_state WHERE key = 'mnt_wo_ttc_enabled'").value) {
+    run("UPDATE kpi_config SET active = 1 WHERE id = 'mnt_wo_ttc'");
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('mnt_wo_ttc_enabled', '1')");
+  }
+  if (!one("SELECT value FROM app_state WHERE key = 'pm_inspections_percent_v1'").value) {
+    const existing = one("SELECT tiers FROM kpi_config WHERE id = 'pm_inspections'");
+    if (existing.tiers) {
+      try {
+        const old = JSON.parse(existing.tiers);
+        const thresholds = ["good", "better", "best"].map((tier) => old[tier]?.threshold);
+        if (thresholds[0] === 40 && thresholds[1] === 50 && thresholds[2] === 60) {
+          const tiers = {
+            good: { threshold: 15, payout: num(old.good?.payout) },
+            better: { threshold: 20, payout: num(old.better?.payout) },
+            best: { threshold: 25, payout: num(old.best?.payout) },
+          };
+          run("UPDATE kpi_config SET tiers = ? WHERE id = 'pm_inspections'", [JSON.stringify(tiers)]);
+        }
+      } catch { /* leave an unreadable tier payload untouched */ }
+    }
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('pm_inspections_percent_v1', '1')");
+  }
+  if (!one("SELECT value FROM app_state WHERE key = 'pm_inspections_tiers_v3'").value) {
+    const existing = one("SELECT tiers FROM kpi_config WHERE id = 'pm_inspections'");
+    if (existing.tiers) {
+      try {
+        const old = JSON.parse(existing.tiers);
+        const thresholds = ["good", "better", "best"].map((tier) => old[tier]?.threshold);
+        if (thresholds[0] === 25 && thresholds[1] === 40 && thresholds[2] === 50) {
+          const tiers = {
+            good: { threshold: 15, payout: num(old.good?.payout) },
+            better: { threshold: 20, payout: num(old.better?.payout) },
+            best: { threshold: 25, payout: num(old.best?.payout) },
+          };
+          run("UPDATE kpi_config SET tiers = ? WHERE id = 'pm_inspections'", [JSON.stringify(tiers)]);
+        }
+      } catch { /* leave an unreadable tier payload untouched */ }
+    }
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('pm_inspections_tiers_v3', '1')");
+  }
+  if (!one("SELECT value FROM app_state WHERE key = 'commercial_tiers_v1'").value) {
+    const existing = one("SELECT tiers FROM kpi_config WHERE id = 'bk_commercial_ins'");
+    if (existing.tiers) {
+      try {
+        const old = JSON.parse(existing.tiers);
+        const blank = ["good", "better", "best"].every((tier) => old[tier]?.threshold == null);
+        if (blank) {
+          run("UPDATE kpi_config SET tiers = ? WHERE id = 'bk_commercial_ins'", [JSON.stringify({
+            good: { threshold: 75, payout: num(old.good?.payout) },
+            better: { threshold: 85, payout: num(old.better?.payout) },
+            best: { threshold: 95, payout: num(old.best?.payout) },
+          })]);
+        }
+      } catch { /* leave an unreadable tier payload untouched */ }
+    }
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('commercial_tiers_v1', '1')");
+  }
+  if (!one("SELECT value FROM app_state WHERE key = 'vacancy_whole_unit_354b'").value) {
+    run(`INSERT INTO vacancy_exclusions (unit_id, property_name, unit_name, start_date, end_date, note, created_at)
+         VALUES ('', '', '354B 11th Avenue', '', '', '', ?)`, [new Date().toISOString()]);
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('vacancy_whole_unit_354b', '1')");
+  }
+  const moneyUnit = /^(currency|\$|dollar|dollars|money|usd)$/i;
+  const percentIds = new Set(["pm_owner_insurance", "pm_inspections", "mnt_clean_movein", "mnt_wo_30days", "mnt_util_bong", "mnt_util_scott", "bk_delinquent_rent", "bk_vendor_ins", "bk_renters_ins", "bk_commercial_ins"]);
+  for (const row of many("SELECT id, unit, tiers FROM kpi_config")) {
+    let unit = row.unit;
+    let changed = false;
+    if (percentIds.has(row.id) && moneyUnit.test(String(unit || "").trim())) {
+      unit = "percent";
+      changed = true;
+    }
+    let tiers = row.tiers;
+    try {
+      const parsed = JSON.parse(row.tiers || "{}");
+      const next = {};
+      for (const name of ["good", "better", "best"]) {
+        const tier = parsed[name] || {};
+        const raw = tier.threshold;
+        const threshold = raw == null || raw === "" ? null : (typeof raw === "number" ? raw : Number(String(raw).replace(/[$,%\s]/g, "")));
+        const clean = Number.isFinite(threshold) ? threshold : null;
+        if (clean !== raw && !(clean == null && raw == null)) changed = true;
+        next[name] = { threshold: clean, payout: num(tier.payout) };
+      }
+      if (changed) tiers = JSON.stringify(next);
+    } catch { /* keep the stored tiers */ }
+    if (changed) run("UPDATE kpi_config SET unit = ?, tiers = ? WHERE id = ?", [unit, tiers, row.id]);
+  }
 }
 
 // ── KPI value computation ───────────────────────────────────────────────────
 // Each computer returns { value, detail?, dataQuality? } for a quarter window.
 
-function kpiVacancyDays(qs, qe, scope) {
+function vacancyExclusionRows() {
+  return many("SELECT unit_id, property_name, unit_name, start_date, end_date FROM vacancy_exclusions");
+}
+
+function matchedVacancyExclusions(row, exclusions = vacancyExclusionRows()) {
+  return exclusions.filter((exclusion) => labelsMatch(row, exclusion));
+}
+
+function wholeUnitExclusion(exclusions) {
+  return exclusions.some((exclusion) => !isoDate(exclusion.start_date) && !isoDate(exclusion.end_date));
+}
+
+function vacancyPeriodsFor(row, exclusions) {
+  const periods = [];
+  if (row.unit_id) {
+    periods.push(...many(
+      `SELECT start_date, end_date FROM non_revenue_periods WHERE unit_id = ?`,
+      [row.unit_id]
+    ));
+  }
+  for (const exclusion of exclusions) {
+    if (isoDate(exclusion.start_date) || isoDate(exclusion.end_date)) periods.push(exclusion);
+  }
+  return periods;
+}
+
+function vacancyLeaseRows(qs, qe, scope) {
   const group = selectedGroupClause("p", scope.id);
-  // Gap = new tenant move_in minus previous occupancy's move_out (or lease_end)
-  // on the same unit, for move-ins inside the quarter. Non-revenue excluded.
+  const exclusions = vacancyExclusionRows();
   const leases = many(
-    `SELECT lh.unit_id, lh.move_in FROM lease_history lh
+    `SELECT lh.property_name, lh.unit_name, lh.tenant_name, lh.move_in, lh.unit_id FROM lease_history lh
      JOIN units u ON u.id = lh.unit_id
      LEFT JOIN properties p ON p.id = u.property_id
-     WHERE lh.move_in >= ? AND lh.move_in < ? AND lh.unit_id != '' AND ${REVENUE_UNIT}${group.sql}`,
+     WHERE lh.move_in >= ? AND lh.move_in < ? AND lh.unit_id != '' AND ${REVENUE_UNIT}${group.sql}
+     ORDER BY lh.move_in DESC`,
     [qs, qe, ...group.params]
   );
-  const gaps = [];
-  for (const l of leases) {
+  return leases.map((lease) => {
     const prev = one(
       `SELECT COALESCE(NULLIF(move_out,''), lease_end) prev_end FROM lease_history
        WHERE unit_id = ? AND move_in < ? AND COALESCE(NULLIF(move_out,''), lease_end) != ''
        ORDER BY move_in DESC LIMIT 1`,
-      [l.unit_id, l.move_in]
+      [lease.unit_id, lease.move_in]
     );
-    if (!prev.prev_end) continue;
-    const days = (new Date(l.move_in) - new Date(prev.prev_end)) / 86400000;
-    if (days >= 0 && days < 730) gaps.push(days);
-  }
+    const matched = matchedVacancyExclusions(lease, exclusions);
+    if (wholeUnitExclusion(matched)) {
+      return {
+        property_name: lease.property_name, unit_name: lease.unit_name, unit_id: lease.unit_id,
+        tenant_name: lease.tenant_name, prev_move_out: prev.prev_end || "", move_in: lease.move_in,
+        gap_days: null, excluded_days: "All", counted: false, excluded_unit: true,
+      };
+    }
+    const gap = prev.prev_end ? vacancyGap(prev.prev_end, lease.move_in, vacancyPeriodsFor(lease, matched)) : null;
+    const days = gap ? countableVacancyDays(gap) : null;
+    return {
+      property_name: lease.property_name,
+      unit_name: lease.unit_name,
+      unit_id: lease.unit_id,
+      tenant_name: lease.tenant_name,
+      prev_move_out: prev.prev_end || "",
+      move_in: lease.move_in,
+      gap_days: days == null ? null : round(days, 1),
+      excluded_days: gap ? round(gap.excludedDays, 1) : 0,
+      counted: days != null,
+    };
+  });
+}
+
+function kpiVacancyDays(qs, qe, scope) {
+  const rows = vacancyLeaseRows(qs, qe, scope);
+  const gaps = rows.filter((row) => row.counted).map((row) => row.gap_days);
+  const dates = one("SELECT value FROM app_state WHERE key = 'non_revenue_dates'");
+  let dateNote = null;
+  try {
+    const parsed = JSON.parse(dates.value || "null");
+    if (parsed && parsed.sawDates === false) dateNote = "Non-revenue dates not in unit directory.";
+  } catch { /* no probe result yet */ }
   return {
-    value: gaps.length ? round(gaps.reduce((a, b) => a + b, 0) / gaps.length) : null,
-    detail: gaps.length + " re-lease" + (gaps.length === 1 ? "" : "s") + " with measurable turnover gap",
-    dataQuality: leases.length > 0 && gaps.length === 0
-      ? "Move-ins found but no prior move-out recorded — AppFolio lease history may be incomplete." : null,
+    value: average(gaps),
+    detail: gaps.length + " re-lease" + (gaps.length === 1 ? "" : "s"),
+    dataQuality: rows.length > 0 && gaps.length === 0
+      ? "Move-ins found but no prior move-out recorded — AppFolio lease history may be incomplete."
+      : dateNote,
   };
 }
 
@@ -456,76 +617,194 @@ function kpiUtilization(qs, qe, quarter, employeeName) {
   };
 }
 
-function kpiInspections(qs, qe, scope) {
-  const group = selectedGroupClause("p", scope.id);
-  // Units credited: sum of unit_count for properties with a Building
-  // Walkthrough completed in the quarter (deduped per property).
-  const rows = many(
-    `SELECT i.property_id, MAX(COALESCE(NULLIF(i.marked_done_on,''), i.inspected_on)) done_on,
-            COALESCE(p.unit_count, 0) unit_count
-     FROM inspections i
-     LEFT JOIN properties p ON p.id = i.property_id
-     WHERE LOWER(i.inspection_name) LIKE '%building walkthrough%'
-       AND COALESCE(NULLIF(i.marked_done_on,''), i.inspected_on) >= ?
-        AND COALESCE(NULLIF(i.marked_done_on,''), i.inspected_on) < ?${group.sql}
-     GROUP BY i.property_id`,
-    [qs, qe, ...group.params]
-  );
-  const units = rows.reduce((s, r) => s + num(r.unit_count), 0);
-  const months = Math.max(1, Math.round((new Date(qe) - new Date(qs)) / 2629800000));
-  const zeroCount = rows.filter((r) => num(r.unit_count) === 0).length;
+function inspectionSettings(settings) {
   return {
-    value: rows.length ? round(units / months, 1) : 0,
-    detail: units + " units across " + rows.length + " properties inspected (" + round(units / months, 1) + "/month); contributors: Scott and Bong",
-    dataQuality: zeroCount > 0
-      ? zeroCount + " inspected propert" + (zeroCount === 1 ? "y has" : "ies have") + " no unit count on file — units may be under-credited." : null,
+    name: String(settings.inspection_name_contains || "building walkthrough").trim().toLowerCase(),
+    completed: settings.inspection_completed_statuses || [],
+    excluded: settings.inspection_excluded_statuses || [],
+    includeNonRevenue: settings.inspection_include_non_revenue !== false,
   };
 }
 
-function kpiDelinquentRent(scope) {
-  // Rent-only delinquency: utility billbacks and other non-rent charge types
-  // excluded by construction (receivable_charges categorizes each charge).
-  const chargeGroup = selectedGroupClause("p", scope.id);
+function inspectionRows(qs, qe, scope, settings) {
+  const cfg = inspectionSettings(settings);
+  const group = selectedGroupClause("p", scope.id);
   const unitGroup = selectedGroupClause("p", scope.id);
-  const r = one(`SELECT SUM(rc.amount_receivable) s, COUNT(DISTINCT COALESCE(NULLIF(rc.occupancy_id,''), rc.payer_name)) c
-    FROM receivable_charges rc LEFT JOIN properties p ON p.id = rc.property_id
-    WHERE rc.charge_category = 'Rent'${chargeGroup.sql}`, chargeGroup.params);
-  const rent = num(one(`SELECT SUM(u.current_rent) s FROM units u LEFT JOIN properties p ON p.id = u.property_id
-    WHERE u.current_rent > 0${unitGroup.sql}`, unitGroup.params).s);
-  return { value: rent ? round((num(r.s) / rent) * 100, 2) : null,
-    detail: num(r.c) + " accounts owing rent; " + (rent ? "$" + round(num(r.s), 2) + " / $" + round(rent, 2) + " monthly rent" : "monthly rent denominator unavailable"),
-    dataQuality: "Provisional current-state reading — capture a locked month-end/quarter-end result before treating delinquency as final." };
+  const revenueSql = cfg.includeNonRevenue ? "" : " AND COALESCE(u.rentable,'') != 'No'";
+  const portfolio = num(one(
+    `SELECT COUNT(*) c FROM units u LEFT JOIN properties p ON p.id = u.property_id WHERE u.id != ''${revenueSql}${unitGroup.sql}`,
+    unitGroup.params
+  ).c);
+  const inspections = many(
+    `SELECT i.property_id, i.property_name, i.status, i.marked_done_on, i.inspected_on, i.inspection_name
+     FROM inspections i LEFT JOIN properties p ON p.id = i.property_id
+     WHERE LOWER(COALESCE(i.inspection_name,'')) LIKE ?${group.sql}`,
+    ["%" + cfg.name + "%", ...group.params]
+  );
+  const byProperty = new Map();
+  for (const inspection of inspections) {
+    if (!inspectionIsCompleted(inspection, cfg.completed, cfg.excluded)) continue;
+    const done = isoDate(inspection.marked_done_on) || isoDate(inspection.inspected_on);
+    if (!done || done < qs || done >= qe) continue;
+    const key = inspection.property_id || inspection.property_name;
+    const prior = byProperty.get(key);
+    if (!prior || done > prior.inspected) {
+      byProperty.set(key, {
+        property_id: inspection.property_id,
+        property_name: inspection.property_name,
+        inspected: done,
+        status: inspection.status || "",
+      });
+    }
+  }
+  const rows = [...byProperty.values()].map((row) => {
+    const units = num(one(
+      `SELECT COUNT(*) c FROM units u WHERE u.property_id = ?${revenueSql}`,
+      [row.property_id]
+    ).c);
+    return { ...row, unit_count: units };
+  });
+  const score = inspectionCredit({ inspectedUnitCounts: rows.map((row) => row.unit_count), portfolioUnits: portfolio });
+  return { ...score, rows };
+}
+
+function kpiInspections(qs, qe, scope, settings) {
+  const result = inspectionRows(qs, qe, scope, settings);
+  const missing = result.rows.filter((row) => num(row.unit_count) === 0).length;
+  return {
+    value: result.portfolio ? result.value : null,
+    detail: result.credited + " of " + result.portfolio + " units",
+    dataQuality: missing
+      ? missing + " inspected propert" + (missing === 1 ? "y has" : "ies have") + " no units on file."
+      : null,
+  };
+}
+
+function rentChargeRows(qs, qe, scope) {
+  const group = selectedGroupClause("p", scope.id);
+  return many(
+    `SELECT rc.property_name, rc.property_id, rc.unit_name, rc.unit_id, rc.occupancy_id, rc.tenant_name,
+            rc.tenant_status, rc.account_name, rc.charge_date, rc.charge_amount, rc.unpaid_amount,
+            u.occupancy_status AS unit_occupancy
+     FROM rent_charges rc
+     LEFT JOIN units u ON u.id = rc.unit_id
+     LEFT JOIN properties p ON p.id = rc.property_id
+     WHERE rc.charge_date >= ? AND rc.charge_date < ?${group.sql}`,
+    [qs, qe, ...group.params]
+  );
+}
+
+function delinquencySummary(qs, qe, scope, settings) {
+  return summarizeRentCharges({
+    charges: rentChargeRows(qs, qe, scope),
+    glAccounts: settings.rent_gl_accounts,
+    currentStatuses: settings.delinquency_current_statuses,
+    excludeEvict: settings.exclude_evict_from_rent !== false,
+    exclusions: many("SELECT unit_id, occupancy_id, property_name, unit_name, tenant_name, start_date, end_date FROM rent_exclusions"),
+    periodStart: qs,
+    periodEnd: qe,
+  });
+}
+
+function kpiDelinquentRent(qs, qe, scope, settings) {
+  const summary = delinquencySummary(qs, qe, scope, settings);
+  const loaded = num(one("SELECT COUNT(*) c FROM rent_charges").c);
+  return {
+    value: summary.value,
+    detail: formatMoney(summary.unpaid) + " unpaid / " + formatMoney(summary.charged) + " charged; excluded " + formatMoney(summary.excludedUnpaid),
+    dataQuality: !loaded
+      ? "No charge detail synced."
+      : (summary.missingUnpaid ? summary.missingUnpaid + " rent charges have no unpaid amount." : null),
+  };
 }
 
 function kpiVendorIns(settings) {
-  const vendors = many("SELECT liability_expires, custom_fields FROM vendors WHERE status != 'do_not_use'");
-  const customKey = String(settings.vendor_exemption_field || "");
-  const isExempt = (v) => {
-    const overTenYears = v.liability_expires && new Date(v.liability_expires) > new Date(Date.now() + 10 * 365.25 * 86400000);
-    let custom = false;
-    try {
-      const value = JSON.parse(v.custom_fields || "{}")[customKey];
-      custom = value === true || value === 1 || ["yes", "true", "1", "y"].includes(String(value || "").trim().toLowerCase());
-    } catch {}
-    return overTenYears || custom;
+  const vendors = many("SELECT vendor_name, liability_expires, status, custom_fields, tags, insurance_exempt, exempt_tag FROM vendors");
+  const summary = vendorInsuranceSummary(vendors, settings);
+  const tagSync = one("SELECT value FROM app_state WHERE key = 'vendor_tag_sync'");
+  let tagNote = null;
+  try {
+    const parsed = JSON.parse(tagSync.value || "null");
+    if (parsed && parsed.ok === false) tagNote = "Vendor tag sync failed.";
+  } catch { /* no tag sync recorded */ }
+  return {
+    value: summary.value,
+    detail: summary.current + " of " + summary.inScope + " in scope; " + summary.exempt + " exempt",
+    dataQuality: tagNote,
+    inScope: summary.inScope,
   };
-  const exempt = vendors.filter(isExempt).length;
-  const counted = vendors.filter((v) => !isExempt(v));
-  const current = counted.filter((v) => v.liability_expires && new Date(v.liability_expires) >= new Date()).length;
-  return { value: counted.length ? round((current / counted.length) * 100) : null,
-    detail: current + " of " + counted.length + " active vendors current; " + exempt + " exempt" };
 }
 
-function kpiRentersIns(scope) {
+function commercialMarks() {
+  return many("SELECT unit_id, property_name, unit_name, tenant_name FROM commercial_units");
+}
+
+function isCommercialTenant(row, settings, marks) {
+  const marked = marks.some((mark) => labelsMatch({
+    unit_id: row.unit_id, unit_name: row.unit || row.unit_name, property_name: row.property_name, tenant_name: row.tenant_name,
+  }, mark));
+  if (marked) return true;
+  const type = String(settings.commercial_tenant_type || "Commercial").trim().toLowerCase();
+  if (!type) return false;
+  return [row.tenant_type, row.commercial_lease_type, row.unit_type, row.unit_directory_type]
+    .some((value) => String(value || "").toLowerCase().includes(type));
+}
+
+function tenantRows(scope, settings, { commercial = false } = {}) {
   const group = selectedGroupClause("p", scope.id);
-  const total = num(one(`SELECT COUNT(*) c FROM tenant_insurance ti
-    LEFT JOIN properties p ON lower(trim(p.property_name)) = lower(trim(ti.property_name))
-    WHERE ti.status = 'Current'${group.sql}`, group.params).c);
-  const tracked = num(one(
-    `SELECT COUNT(*) c FROM tenant_insurance ti
+  const statuses = commercial ? (settings.commercial_tenant_statuses || ["Current"]) : ["Current"];
+  const marks = commercialMarks();
+  const rows = many(
+    `SELECT ti.tenant_name, ti.property_name, ti.unit, ti.tenant_type, ti.commercial_lease_type, ti.status,
+            ti.insurance_company, ti.insurance_expiration, u.unit_type AS unit_directory_type, u.id AS unit_id
+     FROM tenant_insurance ti
+     LEFT JOIN units u ON lower(trim(u.unit_name)) = lower(trim(ti.unit))
+       AND lower(trim(u.property_name)) = lower(trim(ti.property_name))
      LEFT JOIN properties p ON lower(trim(p.property_name)) = lower(trim(ti.property_name))
-     WHERE ti.status = 'Current' AND ti.insurance_expiration != ''${group.sql}`, group.params).c);
-  return { value: total ? round((tracked / total) * 100) : null, detail: tracked + " of " + total + " current tenants tracked" };
+     WHERE 1=1${group.sql}`,
+    group.params
+  );
+  return rows.filter((row) => {
+    if (!statusListed(row.status, statuses)) return false;
+    const isCommercial = isCommercialTenant(row, settings, marks);
+    return commercial ? isCommercial : !isCommercial;
+  });
+}
+
+function kpiRentersIns(scope, settings) {
+  const asOf = new Date().toISOString().slice(0, 10);
+  const summary = insuranceRate(tenantRows(scope, settings), asOf);
+  return {
+    value: summary.value,
+    detail: summary.current + " current · " + summary.expired + " expired · " + summary.none + " none",
+  };
+}
+
+function kpiCommercialIns(scope, settings) {
+  const asOf = new Date().toISOString().slice(0, 10);
+  const summary = insuranceRate(tenantRows(scope, settings, { commercial: true }), asOf);
+  return {
+    value: summary.value,
+    detail: summary.current + " current · " + summary.expired + " expired · " + summary.none + " none",
+  };
+}
+
+function kpiWoTimeToCompletion(qs, qe, scope, settings) {
+  const group = selectedGroupClause("p", scope.id);
+  const rows = many(
+    `SELECT w.property_name, w.unit, w.description, w.assigned_user, w.created_date, w.completed_date
+     FROM work_orders w LEFT JOIN properties p ON p.id = w.property_id
+     WHERE w.completed_date != '' AND w.created_date != ''
+       AND w.completed_date >= ? AND w.completed_date < ?${group.sql}`,
+    [qs, qe, ...group.params]
+  ).filter((row) => assigneeMatches(row.assigned_user, settings.wo_ttc_assignees))
+    .map((row) => ({ ...row, days: workOrderDays(row) }))
+    .filter((row) => row.days != null && row.days >= 0);
+  const stat = settings.wo_completion_stat === "median" ? "median" : "average";
+  return {
+    value: completionStat(rows.map((row) => row.days), stat),
+    detail: rows.length + " work orders · " + stat,
+  };
 }
 
 const COMPUTERS = {
@@ -533,21 +812,22 @@ const COMPUTERS = {
   pm_owner_insurance: (qs, qe, q, emp, settings, scope) => kpiOwnerInsurance(scope),
   pm_days_on_market: () => ({ value: null, detail: "Not yet configured" }),
   pm_days_to_lease: () => ({ value: null, detail: "Not yet configured" }),
-  pm_inspections: (qs, qe, q, emp, settings, scope) => kpiInspections(qs, qe, scope),
+  pm_inspections: (qs, qe, q, emp, settings, scope) => kpiInspections(qs, qe, scope, settings),
   mnt_clean_movein: (qs, qe, q, emp, settings, scope) => kpiCleanMoveIn(qs, qe, scope),
   mnt_wo_30days: (qs, qe, q, emp, settings, scope) => kpiWo30Days(qs, qe, scope),
-  mnt_wo_ttc: () => ({ value: null, detail: "Not yet configured" }),
+  mnt_wo_ttc: (qs, qe, q, emp, settings, scope) => kpiWoTimeToCompletion(qs, qe, scope, settings),
   mnt_util_bong: (qs, qe, q, emp, settings, scope) => scope.id
     ? unavailableScopedMetric(scope, "Approved sheet hours and PTO/scheduled-hour adjustments have no reliable property ID.")
     : kpiUtilization(qs, qe, q, emp),
   mnt_util_scott: (qs, qe, q, emp, settings, scope) => scope.id
     ? unavailableScopedMetric(scope, "Approved sheet hours and PTO/scheduled-hour adjustments have no reliable property ID.")
     : kpiUtilization(qs, qe, q, emp),
-  bk_delinquent_rent: (qs, qe, q, emp, settings, scope) => kpiDelinquentRent(scope),
+  bk_delinquent_rent: (qs, qe, q, emp, settings, scope) => kpiDelinquentRent(qs, qe, scope, settings),
   bk_vendor_ins: (qs, qe, q, emp, settings, scope) => scope.id
     ? unavailableScopedMetric(scope, "Vendor records are not attributable to properties.")
     : kpiVendorIns(settings),
-  bk_renters_ins: (qs, qe, q, emp, settings, scope) => kpiRentersIns(scope),
+  bk_renters_ins: (qs, qe, q, emp, settings, scope) => kpiRentersIns(scope, settings),
+  bk_commercial_ins: (qs, qe, q, emp, settings, scope) => kpiCommercialIns(scope, settings),
 };
 
 // ── Tier scoring ────────────────────────────────────────────────────────────
@@ -595,7 +875,7 @@ export function computeTeamQuarter(quarter, propertyGroupScope = "configured", {
   // coverage, receivables) — they cannot be reconstructed for a past quarter.
   // For historical quarters they only exist via a locked snapshot; computing
   // them live would score today's state as if it were the quarter's result.
-  const POINT_IN_TIME = new Set(["pm_owner_insurance", "bk_delinquent_rent", "bk_vendor_ins", "bk_renters_ins"]);
+  const POINT_IN_TIME = new Set(["pm_owner_insurance", "bk_vendor_ins", "bk_renters_ins", "bk_commercial_ins"]);
   // Snapshots explicitly force these live-state metrics to be computed. This
   // keeps a quarter-close snapshot complete if its final sync crosses midnight.
   const isCurrentQ = forcePointInTime || quarter === currentQuarter();
@@ -624,6 +904,9 @@ export function computeTeamQuarter(quarter, propertyGroupScope = "configured", {
       tiers: c.tiers, active: !!c.active, configured,
       value: comp.value, detail: comp.detail || null, dataQuality: comp.dataQuality || null,
       propertyScope,
+      countsTowardBonus: c.id !== "bk_commercial_ins" || settings.commercial_insurance_bonus === true,
+      thresholdStrict: c.id === "bk_delinquent_rent",
+      inScope: comp.inScope == null ? null : comp.inScope,
       tier, payout: 0, maxPayout: 0,
       drill: "team_" + c.id,
     };
@@ -651,11 +934,11 @@ export function computeTeamQuarter(quarter, propertyGroupScope = "configured", {
       const m = d.members.find((x) => x.id === r.id);
       if (!m) continue;
       for (const k of d.kpis) {
-        if (k.active && k.configured) candidates.push({ ...k, type: "department" });
+        if (k.active && k.configured && k.countsTowardBonus !== false) candidates.push({ ...k, type: "department" });
       }
     }
     for (const k of kpis.filter((x) => x.scope === "individual" && x.assignedTo === r.id)) {
-      if (k.active && k.configured) candidates.push({ ...k, type: "individual" });
+      if (k.active && k.configured && k.countsTowardBonus !== false) candidates.push({ ...k, type: "individual" });
     }
     const weighted = candidates.slice(0, 4);
     const expectations = candidates.slice(4);
@@ -731,10 +1014,15 @@ function rescoreSnapshot(payload, quarter, settings = getTeamSettings()) {
   data.kpis = (data.kpis || []).map((k) => {
     const c = configs.get(k.id);
     if (!c) return { ...k, tier: null, dataQuality: "Historical KPI definition is no longer available." };
+    if (k.unit && c.unit && k.unit !== c.unit) {
+      return { ...k, dataQuality: "Captured unit differs from the current KPI unit." };
+    }
     const tier = k.value == null ? null : scoreTier(k.value, c.tiers, c.direction, c.id === "bk_delinquent_rent").tier;
     return { ...k, label: c.label, description: c.description, direction: c.direction, unit: c.unit, tiers: c.tiers,
       configured: !!c.active && ["good", "better", "best"].some((t) => c.tiers[t]?.threshold != null),
-      active: !!c.active, tier, payout: 0, maxPayout: 0,
+      active: !!c.active, thresholdStrict: c.id === "bk_delinquent_rent",
+      countsTowardBonus: k.id === "bk_commercial_ins" ? settings.commercial_insurance_bonus === true : true,
+      tier, payout: 0, maxPayout: 0,
       dataQuality: k.value == null ? (k.dataQuality || "Unavailable historical point-in-time metric.") : k.dataQuality };
   });
   const byId = new Map(data.kpis.map((k) => [k.id, k]));
@@ -744,7 +1032,7 @@ function rescoreSnapshot(payload, quarter, settings = getTeamSettings()) {
     individualKpis: (d.individualKpis || []).map((k) => byId.get(k.id) || k),
   }));
   data.employees = (data.employees || []).map((employee) => {
-    const candidates = data.kpis.filter((k) => k.active && k.configured &&
+    const candidates = data.kpis.filter((k) => k.active && k.configured && k.countsTowardBonus !== false &&
       ((k.scope === "individual" && k.assignedTo === employee.id) ||
         (k.scope === "department" && num((employee.allocations || {})[k.department]) > 0)))
       .slice(0, 4);
@@ -787,6 +1075,88 @@ function stretchStatus(employeeId, year, settings) {
     : { status: "not eligible", eligible: false, bestRatio: round(bestRatio * 100, 1), reason: "Fewer than " + (num(settings.stretch_best_ratio) * 100) + "% of KPI-quarter results are Best." };
 }
 
+function overlayVacancyRows(rows) {
+  let any = false;
+  const adjusted = (rows || []).map((row) => {
+    const moveOut = isoDate(row.prev_move_out);
+    const moveIn = isoDate(row.move_in);
+    const matched = matchedVacancyExclusions(row);
+    if (wholeUnitExclusion(matched)) {
+      const wasCounted = typeof row.gap_days === "number";
+      if (wasCounted) any = true;
+      return { ...row, counted: false, gap_days: null, excluded_days: "All", excluded_unit: true, changed: wasCounted };
+    }
+    if (!moveOut || !moveIn) return { ...row, changed: false };
+    const periods = vacancyPeriodsFor(row, matched);
+    if (!periods.length) return { ...row, changed: false, counted: typeof row.gap_days === "number" };
+    const gap = vacancyGap(moveOut, moveIn, periods);
+    const days = countableVacancyDays(gap);
+    const next = days == null ? null : round(days, 1);
+    const previous = typeof row.gap_days === "number" ? row.gap_days : Number(row.gap_days);
+    const changed = gap.excludedDays > 0 && next !== previous;
+    if (changed) any = true;
+    return { ...row, gap_days: next, excluded_days: round(gap.excludedDays, 1), counted: days != null, changed };
+  });
+  if (!any) return null;
+  const gaps = adjusted.filter((row) => row.counted !== false && typeof row.gap_days === "number").map((row) => Number(row.gap_days));
+  return { rows: adjusted, value: average(gaps) };
+}
+
+function adjustedVacancyDrilldown(drilldown) {
+  const overlay = overlayVacancyRows(drilldown.rows);
+  if (!overlay) return null;
+  const copy = JSON.parse(JSON.stringify(drilldown));
+  copy.rows = overlay.rows;
+  copy.adjusted = true;
+  copy.cols = Array.isArray(copy.cols) ? copy.cols : [];
+  if (!copy.cols.some((col) => col.key === "excluded_days")) {
+    copy.cols.push({ key: "excluded_days", label: "Excluded Days" });
+  }
+  return copy;
+}
+
+// A locked quarter keeps its stored payload. Vacancy corrections from
+// non-revenue dates or a manual exclusion change only this KPI in the
+// response, including that KPI's payout line.
+function applyVacancyAdjustment(data) {
+  const frozen = data.snapshotDrilldowns?.pm_vacancy_days;
+  if (!frozen?.rows?.length) return;
+  const overlay = overlayVacancyRows(frozen.rows);
+  if (!overlay) return;
+  const targets = [];
+  for (const kpi of data.kpis || []) if (kpi.id === "pm_vacancy_days") targets.push(kpi);
+  for (const dept of data.departments || []) {
+    for (const kpi of [...(dept.kpis || []), ...(dept.individualKpis || [])]) {
+      if (kpi.id === "pm_vacancy_days" && !targets.includes(kpi)) targets.push(kpi);
+    }
+  }
+  if (!targets.length || Number(overlay.value) === Number(targets[0].value)) return;
+  const label = targets[0].label;
+  const tier = overlay.value == null ? null : scoreTier(overlay.value, targets[0].tiers || {}, targets[0].direction || "lower_is_better", false).tier;
+  for (const kpi of targets) {
+    kpi.value = overlay.value;
+    kpi.tier = tier;
+    kpi.adjusted = true;
+    kpi.detail = overlay.rows.filter((row) => row.counted).length + " re-leases";
+  }
+  const rate = num((data.settings?.tierPayouts || {})[tier]);
+  for (const employee of data.employees || []) {
+    const before = num(employee.earned);
+    let touched = false;
+    for (const line of employee.breakdown || []) {
+      if (line.kpi !== label) continue;
+      line.tier = tier;
+      line.payout = round(num(line.maxPayout) * rate, 2);
+      touched = true;
+    }
+    if (!touched) continue;
+    employee.earned = round((employee.breakdown || []).reduce((sum, line) => sum + num(line.payout), 0), 2);
+    employee.ytdEarned = data.retroactive ? employee.earned : round(num(employee.ytdEarned) + (employee.earned - before), 2);
+  }
+  data.snapshotDrilldowns.pm_vacancy_days = { ...frozen, rows: overlay.rows, adjusted: true };
+  data.adjustments = [{ kpi: "pm_vacancy_days", value: overlay.value }];
+}
+
 // ── Snapshots (quarter locking) ─────────────────────────────────────────────
 
 export function getTeamQuarter(quarter, retroactive = false, propertyGroupScope = "configured") {
@@ -802,12 +1172,38 @@ export function getTeamQuarter(quarter, retroactive = false, propertyGroupScope 
     if (retroactive) {
       data.employees.forEach((e) => { e.stretch = stretchStatus(e.id, quarter.slice(0, 4), getTeamSettings()); });
     }
+    applyVacancyAdjustment(data);
+    normalizeDisplayedQuarter(data);
     return data;
   }
   const data = computeTeamQuarter(quarter, propertyGroupScope);
   if (snap.payload) data.snapshot = { at: snap.snapshot_at, locked: false }; // current quarter: snapshot exists but live shown
   else if (!data.isCurrent) data.notLocked = true; // historical, never snapshotted
+  normalizeDisplayedQuarter(data);
   return data;
+}
+
+const PERCENT_KPI_IDS = new Set(["pm_owner_insurance", "pm_inspections", "mnt_clean_movein", "mnt_wo_30days", "mnt_util_bong", "mnt_util_scott", "bk_delinquent_rent", "bk_vendor_ins", "bk_renters_ins", "bk_commercial_ins"]);
+const MONEY_UNIT = /^(currency|\$|dollar|dollars|money|usd)$/i;
+
+function normalizeDisplayedQuarter(data) {
+  const visit = (kpi) => {
+    if (!kpi) return;
+    if (PERCENT_KPI_IDS.has(kpi.id) && MONEY_UNIT.test(String(kpi.unit || "").trim())) kpi.unit = "percent";
+    if (kpi.id === "bk_delinquent_rent" && /provisional current-state/i.test(kpi.dataQuality || "")) kpi.dataQuality = null;
+    if (kpi.tiers) {
+      for (const name of ["good", "better", "best"]) {
+        const tier = kpi.tiers[name];
+        if (!tier || typeof tier.threshold !== "string") continue;
+        const threshold = Number(String(tier.threshold).replace(/[$,%\s]/g, ""));
+        kpi.tiers[name] = { ...tier, threshold: Number.isFinite(threshold) ? threshold : null };
+      }
+    }
+  };
+  for (const kpi of data.kpis || []) visit(kpi);
+  for (const dept of data.departments || []) {
+    for (const kpi of [...(dept.kpis || []), ...(dept.individualKpis || [])]) visit(kpi);
+  }
 }
 
 export function historicalAdjustments() {
@@ -876,7 +1272,13 @@ export function getTeamDrilldown(key, quarter, propertyGroupScope = "configured"
     try {
       const payload = JSON.parse(locked.payload);
       const frozenDrilldown = payload.snapshotDrilldowns?.[id];
-      if (frozenDrilldown) return JSON.parse(JSON.stringify(frozenDrilldown));
+      if (frozenDrilldown) {
+        if (id === "pm_vacancy_days") {
+          const adjusted = adjustedVacancyDrilldown(frozenDrilldown);
+          if (adjusted) return adjusted;
+        }
+        return JSON.parse(JSON.stringify(frozenDrilldown));
+      }
       const frozenKpi = (payload.kpis || []).find((k) => k.id === id);
       const scopeText = frozenKpi?.propertyScope
         ? `Captured scope: ${frozenKpi.propertyScope.label}${frozenKpi.propertyScope.rawId ? ` (raw ID: ${frozenKpi.propertyScope.rawId})` : ""}.`
@@ -906,25 +1308,12 @@ export function getTeamDrilldown(key, quarter, propertyGroupScope = "configured"
     `Configured group ID ${propertyScope.rawId} is not present in the latest property directory. No properties were substituted.`);
   switch (id) {
     case "pm_vacancy_days": {
-      const leases = many(
-        `SELECT lh.property_name, lh.unit_name, lh.tenant_name, lh.move_in, lh.unit_id FROM lease_history lh
-         JOIN units u ON u.id = lh.unit_id LEFT JOIN properties p ON p.id = u.property_id
-          WHERE lh.move_in >= ? AND lh.move_in < ? AND lh.unit_id != '' AND ${REVENUE_UNIT}${group.sql}
-          ORDER BY lh.move_in DESC LIMIT ${LIM}`, [qs, qe, ...group.params]);
-      const rows = leases.map((l) => {
-        const prev = one(
-          `SELECT COALESCE(NULLIF(move_out,''), lease_end) prev_end FROM lease_history
-           WHERE unit_id = ? AND move_in < ? AND COALESCE(NULLIF(move_out,''), lease_end) != ''
-           ORDER BY move_in DESC LIMIT 1`, [l.unit_id, l.move_in]);
-        const gap = prev.prev_end ? Math.round((new Date(l.move_in) - new Date(prev.prev_end)) / 86400000) : null;
-        return { property_name: l.property_name, unit_name: l.unit_name, tenant_name: l.tenant_name,
-          prev_move_out: prev.prev_end || "(no prior record)", move_in: l.move_in,
-          gap_days: gap != null && gap >= 0 && gap < 730 ? gap : "(excluded)" };
-      });
+      const rows = vacancyLeaseRows(qs, qe, propertyScope).filter((row) => row.counted || row.excluded_unit).slice(0, LIM);
       return mk("Vacancy Time — Re-leases", [
         { key: "property_name", label: "Property" }, { key: "unit_name", label: "Unit" },
         { key: "tenant_name", label: "New Tenant" }, { key: "prev_move_out", label: "Prev Move-out" },
-        { key: "move_in", label: "Move-in" }, { key: "gap_days", label: "Vacant Days" }], rows);
+        { key: "move_in", label: "Move-in" }, { key: "excluded_days", label: "Excluded Days" },
+        { key: "gap_days", label: "Vacant Days" }], rows);
     }
     case "pm_owner_insurance":
       return mk("Owner Insurance by Property", [
@@ -938,32 +1327,11 @@ export function getTeamDrilldown(key, quarter, propertyGroupScope = "configured"
           FROM properties p WHERE TRIM(COALESCE(p.property_name,'')) != ''${group.sql}
           ORDER BY p.property_name LIMIT ${LIM}`, group.params));
     case "pm_inspections": {
-      const rows = many(
-        `SELECT i.property_name, COALESCE(p.unit_count, 0) unit_count,
-                MAX(COALESCE(NULLIF(i.marked_done_on,''), i.inspected_on)) inspected,
-                COUNT(*) inspection_rows
-         FROM inspections i LEFT JOIN properties p ON p.id = i.property_id
-         WHERE LOWER(i.inspection_name) LIKE '%building walkthrough%'
-           AND COALESCE(NULLIF(i.marked_done_on,''), i.inspected_on) >= ?
-            AND COALESCE(NULLIF(i.marked_done_on,''), i.inspected_on) < ?${group.sql}
-          GROUP BY i.property_id ORDER BY inspected DESC LIMIT ${LIM}`, [qs, qe, ...group.params]);
-      // Rolling YTD % of portfolio
-      const yStart = quarter.slice(0, 4) + "-01-01";
-      const ytdUnits = num(one(
-        `SELECT SUM(uc) s FROM (
-           SELECT COALESCE(p.unit_count, 0) uc FROM inspections i
-           LEFT JOIN properties p ON p.id = i.property_id
-           WHERE LOWER(i.inspection_name) LIKE '%building walkthrough%'
-              AND COALESCE(NULLIF(i.marked_done_on,''), i.inspected_on) >= ?${group.sql}
-            GROUP BY i.property_id)`, [yStart, ...group.params]).s);
-      const unitGroup = selectedGroupClause("p", propertyScope.id);
-      const totalUnits = num(one(`SELECT COUNT(*) c FROM units u LEFT JOIN properties p ON p.id = u.property_id
-        WHERE 1=1${unitGroup.sql}`, unitGroup.params).c);
-      const pct = totalUnits ? round((ytdUnits / totalUnits) * 100) : 0;
-      return mk(`Building Walkthroughs (YTD: ${ytdUnits} units = ${pct}% of portfolio)`, [
-          { key: "property_name", label: "Property" }, { key: "unit_count", label: "Units Credited" },
-          { key: "inspected", label: "Inspection Date" }, { key: "inspection_rows", label: "Walkthroughs" }],
-        rows);
+      const result = inspectionRows(qs, qe, propertyScope, settings);
+      return mk(`Building Inspections (${result.credited} of ${result.portfolio} = ${result.value == null ? "—" : result.value + "%"})`, [
+        { key: "property_name", label: "Property" }, { key: "unit_count", label: "Units" },
+        { key: "inspected", label: "Completed" }, { key: "status", label: "Status" }],
+        result.rows.slice(0, LIM));
     }
     case "mnt_clean_movein":
       return mk("Move-ins & Non-turnover Work Orders", [
@@ -993,6 +1361,24 @@ export function getTeamDrilldown(key, quarter, propertyGroupScope = "configured"
               AND w.completed_date >= ? AND w.completed_date < ?
                AND (LOWER(COALESCE(w.assigned_user,'')) LIKE '%bong%' OR LOWER(COALESCE(w.assigned_user,'')) LIKE '%scott%')${group.sql}
             ORDER BY days DESC LIMIT ${LIM}`, [qs, qe, ...group.params]));
+    case "mnt_wo_ttc": {
+      const rows = many(
+        `SELECT w.property_name, w.unit, w.description, w.assigned_user, w.created_date, w.completed_date
+         FROM work_orders w LEFT JOIN properties p ON p.id = w.property_id
+         WHERE w.completed_date != '' AND w.created_date != ''
+           AND w.completed_date >= ? AND w.completed_date < ?${group.sql}
+         ORDER BY w.completed_date DESC`,
+        [qs, qe, ...group.params]
+      ).filter((row) => assigneeMatches(row.assigned_user, settings.wo_ttc_assignees))
+        .map((row) => ({ ...row, days: workOrderDays(row) }))
+        .filter((row) => row.days != null && row.days >= 0)
+        .slice(0, LIM);
+      return mk("Work Order Time to Completion", [
+        { key: "property_name", label: "Property" }, { key: "unit", label: "Unit" },
+        { key: "description", label: "Description" }, { key: "assigned_user", label: "Assigned" },
+        { key: "created_date", label: "Created" }, { key: "completed_date", label: "Completed" },
+        { key: "days", label: "Days" }], rows);
+    }
     case "sheet_hours": {
       // Audit/reconciliation view: every sheet row in the quarter with its
       // approval status, so pending vs counted hours are transparent.
@@ -1025,44 +1411,42 @@ export function getTeamDrilldown(key, quarter, propertyGroupScope = "configured"
            WHERE work_date >= ? AND work_date < ? AND LOWER(tech) LIKE ?
            ORDER BY work_date DESC LIMIT ${LIM}`, [qs, qe, "%" + emp.toLowerCase() + "%"]));
     }
-    case "bk_delinquent_rent":
-      return mk("Delinquent Rent Charges (Rent Only)", [
+    case "bk_delinquent_rent": {
+      const summary = delinquencySummary(qs, qe, propertyScope, settings);
+      return mk(`Delinquent Rent (${formatMoney(summary.unpaid)} unpaid / ${formatMoney(summary.charged)} charged; excluded ${formatMoney(summary.excludedUnpaid)})`, [
         { key: "property_name", label: "Property" }, { key: "unit_name", label: "Unit" },
-        { key: "payer_name", label: "Tenant" }, { key: "posting_date", label: "Posted" },
-        { key: "amount_receivable", label: "Amount Due", money: true }],
-        many(`SELECT rc.property_name, rc.unit_name, rc.payer_name, rc.posting_date, rc.amount_receivable
-              FROM receivable_charges rc LEFT JOIN properties p ON p.id = rc.property_id
-              WHERE rc.charge_category = 'Rent' AND rc.amount_receivable != 0${group.sql}
-              ORDER BY rc.amount_receivable DESC LIMIT ${LIM}`, group.params));
+        { key: "tenant_name", label: "Tenant" }, { key: "charge_date", label: "Charged" },
+        { key: "account_name", label: "GL" }, { key: "charge_amount", label: "Charged", cents: true },
+        { key: "unpaid_amount", label: "Unpaid", cents: true }, { key: "excluded", label: "Excluded" },
+        { key: "excluded_amount", label: "Excluded Amount", cents: true }],
+        summary.rows.slice(0, LIM));
+    }
     case "bk_vendor_ins":
       {
         if (propertyScope.id) return mk("Vendors — Liability Insurance", [], [],
           "Vendor records have no property attribution, so this KPI is unavailable for the selected property group. No unscoped vendor rows are shown.");
-        const key = String(settings.vendor_exemption_field || "");
-        const rows = many(`SELECT vendor_name, liability_expires, status, custom_fields FROM vendors WHERE status != 'do_not_use'`)
-          .filter((v) => {
-            const dateExempt = v.liability_expires && new Date(v.liability_expires) > new Date(Date.now() + 10 * 365.25 * 86400000);
-            let custom = false;
-            try {
-              const value = JSON.parse(v.custom_fields || "{}")[key];
-              custom = value === true || value === 1 || ["yes", "true", "1", "y"].includes(String(value || "").trim().toLowerCase());
-            } catch {}
-            return !dateExempt && !custom;
-          }).sort((a, b) => String(a.liability_expires || "9999").localeCompare(String(b.liability_expires || "9999"))).slice(0, LIM);
-      return mk("Vendors — Liability Insurance", [
+        const summary = vendorInsuranceSummary(many("SELECT vendor_name, liability_expires, status, custom_fields, tags, insurance_exempt, exempt_tag FROM vendors"), settings);
+        const rows = summary.rows
+          .sort((a, b) => String(a.liability_expires || "9999").localeCompare(String(b.liability_expires || "9999")))
+          .slice(0, LIM);
+      return mk(`Vendors — Liability Insurance (${summary.inScope} in scope)`, [
         { key: "vendor_name", label: "Vendor" }, { key: "liability_expires", label: "Liability Expires" },
         { key: "status", label: "Status" }],
         rows);
       }
     case "bk_renters_ins":
-      return mk("Current Tenants — Renter's Insurance", [
+    case "bk_commercial_ins": {
+      const asOf = new Date().toISOString().slice(0, 10);
+      const commercial = id === "bk_commercial_ins";
+      const rows = tenantRows(propertyScope, settings, { commercial }).map((row) => ({
+        ...row,
+        coverage: insuranceBucket(row.insurance_expiration, asOf),
+      })).slice(0, LIM);
+      return mk(commercial ? "Commercial Tenant Insurance" : "Renter's Insurance", [
         { key: "tenant_name", label: "Tenant" }, { key: "property_name", label: "Property" },
-        { key: "unit", label: "Unit" }, { key: "insurance_company", label: "Carrier" },
-        { key: "insurance_expiration", label: "Expires" }],
-        many(`SELECT ti.tenant_name, ti.property_name, ti.unit, ti.insurance_company, ti.insurance_expiration
-              FROM tenant_insurance ti LEFT JOIN properties p ON lower(trim(p.property_name)) = lower(trim(ti.property_name))
-              WHERE ti.status = 'Current'${group.sql}
-              ORDER BY CASE WHEN ti.insurance_expiration = '' THEN 1 ELSE 0 END, ti.insurance_expiration LIMIT ${LIM}`, group.params));
+        { key: "unit", label: "Unit" }, { key: "tenant_type", label: "Type" },
+        { key: "insurance_expiration", label: "Expires" }, { key: "coverage", label: "Coverage" }], rows);
+    }
     default:
       return null;
   }

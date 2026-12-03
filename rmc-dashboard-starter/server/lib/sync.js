@@ -1,7 +1,70 @@
 // ── AppFolio → SQLite sync ───────────────────────────────────────────────────
 import { appfolio } from "./appfolio.js";
-import { getDb, clearTable, upsertMany, run, query } from "./db.js";
+import { getDb, clearTable, upsertMany, run, queryOne } from "./db.js";
 import { recordOccupancyMonth } from "./occupancy-history.js";
+import { DEFAULT_TEAM_SETTINGS } from "./team-settings.js";
+import { addDays, applyVendorTagExemption, mapChargeDetailRow, nonRevenueDates } from "./team-metrics.js";
+
+function setting(key) {
+  try {
+    const row = queryOne("SELECT value FROM team_settings WHERE key = ?", [key]);
+    if (!row) return DEFAULT_TEAM_SETTINGS[key];
+    return JSON.parse(row.value);
+  } catch {
+    return DEFAULT_TEAM_SETTINGS[key];
+  }
+}
+
+export function observeNonRevenue(rows, observedOn) {
+  const observed = String(observedOn || "").slice(0, 10);
+  const db = getDb();
+  const upsert = db.prepare(`INSERT INTO non_revenue_periods
+      (unit_id, property_name, unit_name, start_date, end_date, source, observed_at)
+      VALUES (@unit_id, @property_name, @unit_name, @start_date, @end_date, 'appfolio', @observed_at)
+      ON CONFLICT(unit_id, start_date, source) DO UPDATE SET
+        end_date = excluded.end_date,
+        property_name = excluded.property_name,
+        unit_name = excluded.unit_name,
+        observed_at = excluded.observed_at`);
+  const openObservation = db.prepare(`SELECT id FROM non_revenue_periods
+      WHERE unit_id = ? AND end_date IS NULL AND source = 'sync_observation'`);
+  const insertObservation = db.prepare(`INSERT INTO non_revenue_periods
+      (unit_id, property_name, unit_name, start_date, end_date, source, observed_at)
+      VALUES (?, ?, ?, ?, NULL, 'sync_observation', ?)`);
+  const closeOpen = db.prepare(`UPDATE non_revenue_periods SET end_date = ?
+      WHERE unit_id = ? AND end_date IS NULL AND start_date <= ?`);
+  const dropSameDay = db.prepare(`DELETE FROM non_revenue_periods
+      WHERE unit_id = ? AND end_date IS NULL AND start_date >= ?`);
+  let sawDates = false;
+  let units = 0;
+  db.transaction(() => {
+    for (const row of rows || []) {
+      const unitId = String(row.unit_id || "");
+      if (!unitId) continue;
+      units += 1;
+      const dates = nonRevenueDates(row);
+      const propertyName = row.property_name || "";
+      const unitName = row.unit_name || "";
+      if (dates.start) {
+        sawDates = true;
+        upsert.run({
+          unit_id: unitId, property_name: propertyName, unit_name: unitName,
+          start_date: dates.start, end_date: dates.end || null, observed_at: observed,
+        });
+        continue;
+      }
+      const rentable = String(row.rentable || "").trim().toLowerCase();
+      if (rentable === "no") {
+        if (!openObservation.get(unitId)) insertObservation.run(unitId, propertyName, unitName, observed, observed);
+      } else if (rentable === "yes") {
+        const prev = addDays(observed, -1);
+        if (prev) closeOpen.run(prev, unitId, prev);
+        dropSameDay.run(unitId, observed);
+      }
+    }
+  })();
+  return { sawDates, units };
+}
 
 const TS = () => new Date().toISOString();
 const safe = (p, fb) => p.catch(e => { console.warn("[sync] non-fatal:", e.message); return fb; });
@@ -80,29 +143,32 @@ export async function syncAll() {
   try {
     const rows = await appfolio.unitDirectory();
     const dbi = getDb();
-    const upd = dbi.prepare("UPDATE units SET rentable = ?, tags = COALESCE(NULLIF(?, ''), tags) WHERE id = ?");
+    const upd = dbi.prepare("UPDATE units SET rentable = ?, tags = COALESCE(NULLIF(?, ''), tags), unit_type = COALESCE(NULLIF(?, ''), unit_type) WHERE id = ?");
     // Non-revenue units often don't appear on the rent roll at all, so insert
     // any directory-only units (they're excluded from occupancy math anyway,
     // but must exist for the Non-Revenue Units card/drilldown).
     const ins = dbi.prepare(
       `INSERT OR IGNORE INTO units (id, property_name, property_id, unit_name, address, city, state, zip,
-        market_rent, rent_status, occupancy_status, tags, rentable, synced_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`);
+        market_rent, rent_status, occupancy_status, tags, rentable, unit_type, synced_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`);
     let n = 0, added = 0;
     for (const r of rows) {
       if (!r.unit_id) continue;
       const id = String(r.unit_id);
-      const info = upd.run(r.rentable || "", r.unit_tags || "", id);
+      const info = upd.run(r.rentable || "", r.unit_tags || "", r.unit_type || "", id);
       if (info.changes === 0) {
         ins.run(id, r.property_name || "", r.property_id ? String(r.property_id) : "",
           r.unit_name || "", r.unit_address || "", r.unit_city || "", r.unit_state || "", r.unit_zip || "",
           r.market_rent ? parseFloat(r.market_rent) : null, r.rent_status || "",
-          r.unit_tags || "", r.rentable || "", synced_at);
+          r.unit_tags || "", r.rentable || "", r.unit_type || "", synced_at);
         added++;
       }
       n++;
     }
-    console.log(`[sync] Unit directory overlay: ${n} units (rentable/tags), ${added} directory-only units added`);
+    const nr = observeNonRevenue(rows, todayIso);
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('non_revenue_dates', ?)",
+      [JSON.stringify({ sawDates: nr.sawDates, units: nr.units, at: synced_at })]);
+    console.log(`[sync] Unit directory overlay: ${n} units (rentable/tags), ${added} directory-only units added; non-revenue dates ${nr.sawDates ? "present" : "not in directory"}`);
   } catch (e) { errors.push(`unit_directory: ${e.message}`); console.error("[sync]", e.message); }
 
   // ── 2. Delinquency ──────────────────────────────────────────────────────
@@ -174,6 +240,26 @@ export async function syncAll() {
     totalRecords += mapped.length;
     console.log(`[sync] Receivable charges: ${mapped.length} rows`);
   } catch (e) { errors.push(`receivable_charges: ${e.message}`); console.error("[sync]", e.message); }
+
+  // Charge detail supplies the delinquency denominator (rent charged in the
+  // quarter) and the unpaid portion of those same charges.
+  try {
+    const months = Math.min(120, Math.max(1, Number(setting("rent_charge_lookback_months")) || 24));
+    const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1), 1)).toISOString().slice(0, 10);
+    const rows = await appfolio.chargeDetail(from, todayIso, {
+      date_type: "Charge Date",
+      payment_status: "All",
+      tenant_statuses: ["0", "1", "2", "3", "4"],
+      property_visibility: "all",
+    });
+    clearTable("rent_charges");
+    const mapped = rows.map((row) => ({ ...mapChargeDetailRow(row), synced_at }));
+    const cols = ["property_name", "property_id", "unit_name", "unit_id", "occupancy_id", "tenant_name",
+      "tenant_status", "account_name", "charge_date", "charge_amount", "unpaid_amount", "synced_at"];
+    if (mapped.length) upsertMany("rent_charges", mapped, cols);
+    totalRecords += mapped.length;
+    console.log(`[sync] Rent charges: ${mapped.length} rows`);
+  } catch (e) { errors.push(`rent_charges: ${e.message}`); console.error("[sync]", e.message); }
 
   // ── 3. Renewals (full history, deduplicated) ─────────────────────────────
   // renewal_summary needs statuses:["all"] to include non-renewed outcomes, but
@@ -412,13 +498,27 @@ export async function syncAll() {
       state_lic_expires: r.state_lic_expires || "",
       status: r.do_not_use_for_work_order === "Yes" ? "do_not_use" : (r.status || "active"),
       custom_fields: JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => /custom|exempt|non.?applicable/i.test(k)))),
+      tags: r.tags || r.vendor_tags || "",
+      insurance_exempt: 0,
+      exempt_tag: "",
       synced_at,
     }));
+    const tag = String(setting("vendor_exempt_tag") || "No Insurance Needed");
+    const tagSync = { ok: false, tag, marked: 0, error: "" };
+    try {
+      const tagged = await appfolio.vendorDirectory({ tags: tag, vendor_visibility: "all" });
+      tagSync.marked = applyVendorTagExemption(mapped, tagged, tag);
+      tagSync.ok = true;
+    } catch (e) {
+      tagSync.error = e.message;
+      errors.push(`vendor_tags: ${e.message}`);
+    }
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('vendor_tag_sync', ?)", [JSON.stringify({ ...tagSync, at: synced_at })]);
     const cols = ["id","vendor_name","vendor_type","workers_comp_expires","liability_expires",
-      "auto_ins_expires","epa_cert_expires","state_lic_expires","status","custom_fields","synced_at"];
+      "auto_ins_expires","epa_cert_expires","state_lic_expires","status","custom_fields","tags","insurance_exempt","exempt_tag","synced_at"];
     if (mapped.length) upsertMany("vendors", mapped, cols);
     totalRecords += mapped.length;
-    console.log(`[sync] Vendors: ${mapped.length}`);
+    console.log(`[sync] Vendors: ${mapped.length}; exempt tag "${tag}" marked ${tagSync.marked}`);
   } catch (e) { errors.push(`vendors: ${e.message}`); console.error("[sync]", e.message); }
 
   // ── 12. Maintenance labor entries (trailing 12 months) ──────────────────
@@ -460,10 +560,11 @@ export async function syncAll() {
       insurance_company: r.insurance_company_name || "",
       policy_number: r.insurance_policy_number || "",
       insurance_expiration: r.insurance_expiration || "",
+      unit_type: r.unit_type || "",
       synced_at,
     }));
     const cols = ["tenant_name","property_name","unit","tenant_type","commercial_lease_type",
-      "status","insurance_company","policy_number","insurance_expiration","synced_at"];
+      "status","insurance_company","policy_number","insurance_expiration","unit_type","synced_at"];
     if (mapped.length) upsertMany("tenant_insurance", mapped, cols);
     totalRecords += mapped.length;
     console.log(`[sync] Tenant insurance: ${mapped.length} tenants`);

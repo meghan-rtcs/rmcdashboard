@@ -8,6 +8,8 @@ const probes = [
   ["renters_insurance.json", { paginate_results: false }],
   ["tenant_tickler.json", { paginate_results: false }],
   ["tickler.json", { paginate_results: false }],
+  ["unit_directory.json", { paginate_results: false, unit_visibility: "all" }],
+  ["vendor_directory.json", { paginate_results: false, tags: "No Insurance Needed", vendor_visibility: "all" }],
 ];
 
 for (const [name, body] of probes) {
