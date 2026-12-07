@@ -6,7 +6,7 @@ import { vendorIsExempt } from "./aggregator.js";
 import { getDb, queryOne, run } from "./db.js";
 import { observeNonRevenue, propertyGroupValues } from "./sync.js";
 import { DEFAULT_TEAM_SETTINGS, REQUIRED_KPI_DEFAULTS } from "./team-settings.js";
-import { completionStat, mapChargeDetailRow, vacancyGap } from "./team-metrics.js";
+import { completionStat, inspectionIsCompleted, mapChargeDetailRow, mapInspectionDetailRow, vacancyGap } from "./team-metrics.js";
 
 test("lower-is-better delinquency thresholds award the highest met tier", () => {
   const tiers = Object.fromEntries(Object.entries(REQUIRED_KPI_DEFAULTS.bk_delinquent_rent)
@@ -224,6 +224,27 @@ test("work order time to completion uses average or median and saved thresholds"
   run(`UPDATE team_settings SET value = '""' WHERE key = 'wo_ttc_assignees'`);
 });
 
+test("an inspection is completed from inspected_on or a normalized status, and open or canceled rows stay out", () => {
+  const completed = ["Done", "Completed", "Complete"];
+  const excluded = ["Scheduled", "Pending", "In Progress", "New"];
+  assert.equal(inspectionIsCompleted({ status: "DONE", inspected_on: "2020-02-01" }, completed, excluded), true);
+  assert.equal(inspectionIsCompleted({ status: "signed" }, completed, excluded), true);
+  assert.equal(inspectionIsCompleted({ status: "Inspected" }, completed, excluded), true);
+  assert.equal(inspectionIsCompleted({ status: "CLOSED" }, completed, excluded), true);
+  assert.equal(inspectionIsCompleted({ status: "", inspected_on: "2020-02-01" }, completed, excluded), true);
+  assert.equal(inspectionIsCompleted({ status: "Out for Signing", inspected_on: "2020-02-01" }, completed, excluded), true);
+  assert.equal(inspectionIsCompleted({ status: "Out for Signing" }, completed, excluded), false);
+  assert.equal(inspectionIsCompleted({ status: "IN-PROGRESS", inspected_on: "2020-02-01" }, completed, excluded), false);
+  assert.equal(inspectionIsCompleted({ status: "NEW", inspected_on: "2020-02-01" }, completed, excluded), false);
+  assert.equal(inspectionIsCompleted({ status: "Scheduled", inspected_on: "2020-02-01" }, completed, excluded), false);
+  assert.equal(inspectionIsCompleted({ status: "Canceled", inspected_on: "2020-02-01", marked_done_on: "2020-02-01" }, completed, excluded), false);
+  assert.equal(inspectionIsCompleted({ status: "Cancelled by User", inspected_on: "2020-02-01" }, completed, excluded), false);
+  assert.equal(inspectionIsCompleted({ status: "Pending" }, completed, excluded), false);
+  assert.equal(mapInspectionDetailRow({ inspection_status: "SIGNED", inspected_on: "2020-02-02", inspection_name: "Building Walkthrough" }, 4).status, "SIGNED");
+  assert.equal(mapInspectionDetailRow({ status: "Done", inspection_status: "NEW" }).status, "Done");
+  assert.equal(mapInspectionDetailRow({}, 3).inspection_id, "ins-3");
+});
+
 test("building inspections score the selected quarter as a percent of portfolio units", () => {
   getDb();
   unscoped();
@@ -270,6 +291,45 @@ test("building inspections score the selected quarter as a percent of portfolio 
   assert.equal(drill.rows[0].unit_count, 2);
   assert.match(drill.title, /2 of 4 = 50%/);
   run(`UPDATE team_settings SET value = 'true' WHERE key = 'inspection_include_non_revenue'`);
+});
+
+test("inspected_on completes a walkthrough when marked_done_on is blank and the status is not open or canceled", () => {
+  getDb();
+  unscoped();
+  for (const table of ["inspections", "units", "properties"]) run("DELETE FROM " + table);
+  const properties = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
+  run("INSERT INTO properties (id, property_name, unit_count) VALUES " + properties.map((name, i) => `('p${i + 1}','${name}',1)`).join(","));
+  run("INSERT INTO units (id, property_id, property_name, unit_name, rentable) VALUES " + properties.map((name, i) => `('u${i + 1}','p${i + 1}','${name}','1','Yes')`).join(","));
+  run(`INSERT INTO inspections (inspection_id, inspection_name, property_name, property_id, status, marked_done_on, inspected_on) VALUES
+    ('signed','Building Walkthrough','One','p1','SIGNED','','2020-02-02'),
+    ('inspected','Building Walkthrough','Two','p2','Inspected','','2020-01-15'),
+    ('closed','Building Walkthrough','Three','p3','CLOSED','','2020-03-01'),
+    ('dated','Building Walkthrough','Four','p4','','','2020-02-20'),
+    ('sched','Building Walkthrough','Five','p5','Scheduled','','2020-02-20'),
+    ('progress','Building Walkthrough','Six','p6','IN PROGRESS','','2020-02-20'),
+    ('cancel','Building Walkthrough','Seven','p7','Canceled','','2020-02-20'),
+    ('later','Building Walkthrough','Eight','p8','Done','','2020-05-01')`);
+  run("DELETE FROM app_state WHERE key = 'inspection_status_labels_v1'");
+  run(`INSERT INTO team_settings (key, value, updated_at) VALUES
+    ('inspection_completed_statuses', ?, 'now'),
+    ('inspection_excluded_statuses', ?, 'now')
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [
+    JSON.stringify(["Done", "Completed", "Complete"]),
+    JSON.stringify(["Scheduled", "Pending", "In Progress", "In-Progress", "New"]),
+  ]);
+  seedKpiConfig();
+  assert.deepEqual(JSON.parse(queryOne("SELECT value FROM team_settings WHERE key = 'inspection_completed_statuses'").value),
+    ["Done", "Completed", "Complete", "Inspected", "Closed", "Signed"]);
+  assert.ok(JSON.parse(queryOne("SELECT value FROM team_settings WHERE key = 'inspection_excluded_statuses'").value).includes("Canceled"));
+  run(`UPDATE team_settings SET value = ? WHERE key = 'inspection_completed_statuses'`, [JSON.stringify(["Done", "Completed", "Complete"])]);
+  const kpi = computeTeamQuarter("2020-Q1").kpis.find((row) => row.id === "pm_inspections");
+  assert.equal(kpi.value, 50);
+  assert.equal(kpi.detail, "4 of 8 units");
+  const names = getTeamDrilldown("team_pm_inspections", "2020-Q1").rows.map((row) => row.property_name).sort();
+  assert.deepEqual(names, ["Four", "One", "Three", "Two"]);
+  const later = computeTeamQuarter("2020-Q2").kpis.find((row) => row.id === "pm_inspections");
+  assert.equal(later.value, 12.5);
+  assert.equal(later.detail, "1 of 8 units");
 });
 
 test("vendor exempt tag is removed from the in-scope insurance count", () => {

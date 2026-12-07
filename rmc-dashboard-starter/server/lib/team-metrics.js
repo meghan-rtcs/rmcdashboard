@@ -121,13 +121,63 @@ export function average(values) {
   return round(usable.reduce((a, b) => a + b, 0) / usable.length, 1);
 }
 
+// Reports API inspection_detail filter `inspection_status` (AppFolio Reports
+// API 2.0.0 catalog): NEW, IN PROGRESS, DONE, OUT FOR SIGNING, SIGNED.
+// DONE matches the configured "Done" label after normalization. SIGNED is the
+// other terminal status in that enum. Inspected and Closed are accepted when
+// a row uses them. An inspected_on date completes a row that is not still
+// open, scheduled, or canceled; marked_done_on does the same.
+const COMPLETED_INSPECTION_STATUSES = new Set(["done", "completed", "complete", "inspected", "closed", "signed"]);
+const OPEN_INSPECTION_STATUSES = new Set(["new", "in progress", "scheduled", "pending"]);
+
+export function normalizeInspectionStatus(value) {
+  return String(value || "").trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+}
+
+function inspectionStatusBlocked(status, excludedStatuses) {
+  if (!status) return false;
+  if (status.startsWith("cancel")) return true;
+  if (OPEN_INSPECTION_STATUSES.has(status)) return true;
+  return (excludedStatuses || []).some((item) => normalizeInspectionStatus(item) === status);
+}
+
 export function inspectionIsCompleted(row, completedStatuses, excludedStatuses) {
-  const status = String(row.status || "").trim().toLowerCase();
-  const excluded = (excludedStatuses || []).map((s) => String(s).trim().toLowerCase());
-  const completed = (completedStatuses || []).map((s) => String(s).trim().toLowerCase());
-  if (status && excluded.includes(status)) return false;
-  if (status && completed.includes(status)) return true;
+  const status = normalizeInspectionStatus(row.status);
+  if (inspectionStatusBlocked(status, excludedStatuses)) return false;
+  const completed = (completedStatuses || []).some((item) => normalizeInspectionStatus(item) === status);
+  if (status && (completed || COMPLETED_INSPECTION_STATUSES.has(status))) return true;
+  if (isoDate(row.inspected_on)) return true;
   return !!isoDate(row.marked_done_on);
+}
+
+function firstText(row, keys) {
+  for (const key of keys) {
+    if (row[key] == null) continue;
+    const value = String(row[key]).trim();
+    if (value) return value;
+  }
+  return "";
+}
+
+// `inspection_status` is the documented filter name. The response column list
+// for inspection_detail is not published in that catalog (responseColumns is
+// empty), so this is a fallback for a row that uses the filter name as its key.
+export function mapInspectionDetailRow(row, index = 0) {
+  const source = row || {};
+  const id = source.inspection_id != null ? String(source.inspection_id).trim() : "";
+  return {
+    inspection_id: id || `ins-${index}`,
+    inspection_name: firstText(source, ["inspection_name"]),
+    property_name: firstText(source, ["property_name"]),
+    property_id: source.property_id != null && String(source.property_id).trim() !== "" ? String(source.property_id) : "",
+    unit: firstText(source, ["unit"]),
+    unit_id: source.unit_id != null && String(source.unit_id).trim() !== "" ? String(source.unit_id) : "",
+    status: firstText(source, ["status", "inspection_status"]),
+    inspected_on: firstText(source, ["inspected_on"]),
+    marked_done_on: firstText(source, ["marked_done_on"]),
+    marked_done_by: firstText(source, ["marked_done_by"]),
+    created_on: firstText(source, ["created_on"]),
+  };
 }
 
 export function inspectionCredit({ inspectedUnitCounts, portfolioUnits }) {

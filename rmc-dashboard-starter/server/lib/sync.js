@@ -3,7 +3,7 @@ import { appfolio } from "./appfolio.js";
 import { getDb, clearTable, upsertMany, run, queryOne } from "./db.js";
 import { recordOccupancyMonth } from "./occupancy-history.js";
 import { DEFAULT_TEAM_SETTINGS } from "./team-settings.js";
-import { addDays, applyVendorTagExemption, mapChargeDetailRow, nonRevenueDates } from "./team-metrics.js";
+import { addDays, applyVendorTagExemption, mapChargeDetailRow, mapInspectionDetailRow, nonRevenueDates } from "./team-metrics.js";
 
 function setting(key) {
   try {
@@ -624,20 +624,7 @@ export async function syncAll() {
   try {
     const rows = await appfolio.inspectionDetail();
     clearTable("inspections");
-    const mapped = rows.map((r, i) => ({
-      inspection_id: r.inspection_id ? String(r.inspection_id) : `ins-${i}`,
-      inspection_name: r.inspection_name || "",
-      property_name: r.property_name || "",
-      property_id: r.property_id ? String(r.property_id) : "",
-      unit: r.unit || "",
-      unit_id: r.unit_id ? String(r.unit_id) : "",
-      status: r.status || "",
-      inspected_on: r.inspected_on || "",
-      marked_done_on: r.marked_done_on || "",
-      marked_done_by: r.marked_done_by || "",
-      created_on: r.created_on || "",
-      synced_at,
-    }));
+    const mapped = rows.map((r, i) => ({ ...mapInspectionDetailRow(r, i), synced_at }));
     const cols = ["inspection_id","inspection_name","property_name","property_id","unit","unit_id",
       "status","inspected_on","marked_done_on","marked_done_by","created_on","synced_at"];
     if (mapped.length) upsertMany("inspections", mapped, cols);
