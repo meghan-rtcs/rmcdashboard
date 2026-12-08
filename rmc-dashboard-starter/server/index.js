@@ -403,7 +403,7 @@ app.post("/api/owner/settings", requireSameOrigin, requireOwner, async (req, res
       if (!Number.isInteger(months) || months < 1 || months > 120) return res.status(400).json({ error: "Rent charge lookback must be 1 to 120 months." });
       patch.rent_charge_lookback_months = months;
     }
-    for (const key of ["exclude_evict_from_rent", "inspection_include_non_revenue", "commercial_insurance_bonus"]) {
+    for (const key of ["exclude_evict_from_rent", "inspection_include_non_revenue"]) {
       if (patch[key] != null) patch[key] = !!patch[key];
     }
     const settings = updateTeamSettings(patch);
