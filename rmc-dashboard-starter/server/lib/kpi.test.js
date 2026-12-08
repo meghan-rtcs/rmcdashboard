@@ -353,11 +353,14 @@ test("vendor exempt tag is removed from the in-scope insurance count", () => {
   assert.match(drill.title, /2 in scope/);
 });
 
-test("commercial tenant insurance is tracked and expired renter policies are not covered", () => {
+test("commercial tenant insurance scores in the bookkeeping rollup and expired policies are not covered", () => {
   getDb();
   unscoped();
   run("DELETE FROM tenant_insurance");
   run("DELETE FROM commercial_units");
+  run("DELETE FROM app_state WHERE key = 'commercial_insurance_scored_v1'");
+  run(`INSERT INTO team_settings (key, value, updated_at) VALUES ('commercial_insurance_bonus', 'false', 'now')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
   const future = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
   const past = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
   run(`INSERT INTO tenant_insurance (tenant_name, property_name, unit, tenant_type, status, insurance_expiration) VALUES
@@ -372,23 +375,52 @@ test("commercial tenant insurance is tracked and expired renter policies are not
   run("INSERT INTO commercial_units (unit_id, property_name, unit_name, tenant_name, created_at) VALUES ('store','P','Store','Shop','now')");
   run(`INSERT INTO tenant_insurance (tenant_name, property_name, unit, tenant_type, status, insurance_expiration) VALUES
     ('Shop','P','Store','Residential','Current','${future}')`);
-  const commercial = computeTeamQuarter(quarter).kpis.find((row) => row.id === "bk_commercial_ins");
-  assert.equal(commercial.countsTowardBonus, false);
+  const result = computeTeamQuarter(quarter);
+  const commercial = result.kpis.find((row) => row.id === "bk_commercial_ins");
+  assert.equal(commercial.department, "Bookkeeping");
+  assert.equal(commercial.active, true);
+  assert.equal(commercial.countsTowardBonus, true);
   assert.equal(commercial.configured, true);
+  assert.equal(commercial.unit, "percent");
+  assert.equal(commercial.direction, "higher_is_better");
   assert.deepEqual(["good", "better", "best"].map((tier) => commercial.tiers[tier].threshold), [75, 85, 95]);
+  assert.equal(scoreTier(74.9, commercial.tiers, commercial.direction).tier, "none");
+  assert.equal(scoreTier(75, commercial.tiers, commercial.direction).tier, "good");
+  assert.equal(scoreTier(85, commercial.tiers, commercial.direction).tier, "better");
+  assert.equal(scoreTier(95, commercial.tiers, commercial.direction).tier, "best");
   assert.equal(commercial.value, 50);
+  assert.equal(commercial.tier, "none");
+  const bookkeeper = result.employees.find((employee) => Number(employee.allocations?.Bookkeeping) > 0);
+  const scoredLine = bookkeeper.breakdown.find((line) => line.kpi === "Commercial Tenant Insurance %");
+  assert.ok(scoredLine);
+  assert.equal(scoredLine.department, "Bookkeeping");
+  assert.equal(scoredLine.tier, "none");
+  assert.equal(queryOne("SELECT key FROM team_settings WHERE key = 'commercial_insurance_bonus'"), undefined);
   const commercialRows = getTeamDrilldown("team_bk_commercial_ins", quarter).rows;
   assert.ok(commercialRows.some((row) => row.tenant_name === "Shop"));
   assert.ok(commercialRows.some((row) => row.tenant_name === "Com Current"));
   const rentersRows = getTeamDrilldown("team_bk_renters_ins", quarter).rows;
   assert.equal(rentersRows.some((row) => row.tenant_name === "Shop" || row.tenant_type === "Commercial"), false);
   assert.equal(rentersRows.filter((row) => row.coverage === "current").length, 1);
-  run(`INSERT INTO team_settings (key, value, updated_at) VALUES ('commercial_insurance_bonus', 'true', 'now')
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
-  const scored = computeTeamQuarter(quarter);
-  assert.equal(scored.kpis.find((row) => row.id === "bk_commercial_ins").countsTowardBonus, true);
-  assert.ok(scored.employees.some((employee) => employee.breakdown.some((line) => line.kpi === "Commercial Tenant Insurance %")));
-  run(`UPDATE team_settings SET value = 'false' WHERE key = 'commercial_insurance_bonus'`);
+  run("DELETE FROM quarter_results WHERE quarter = '2019-Q4'");
+  run("INSERT INTO quarter_results (quarter, payload, snapshot_at) VALUES (?, ?, ?)", [
+    "2019-Q4",
+    JSON.stringify({
+      kpis: [{ id: "bk_commercial_ins", value: 90, unit: "percent", active: true, scope: "department", department: "Bookkeeping", countsTowardBonus: false }],
+      departments: [],
+      employees: [{ id: "melinda", allocations: { Bookkeeping: 1 } }],
+    }),
+    "2019-12-31T00:00:00.000Z",
+  ]);
+  const retro = getTeamQuarter("2019-Q4", true);
+  const retroKpi = retro.kpis.find((row) => row.id === "bk_commercial_ins");
+  assert.equal(retroKpi.countsTowardBonus, true);
+  assert.equal(retroKpi.tier, "better");
+  const retroLine = retro.employees.find((row) => row.id === "melinda").breakdown
+    .find((line) => line.kpi === "Commercial Tenant Insurance %");
+  assert.equal(retroLine.tier, "better");
+  assert.equal(retroLine.payout, 750);
+  run("DELETE FROM quarter_results WHERE quarter = '2019-Q4'");
 });
 
 test("delinquency is current-period unpaid over charged rent and drops evict and manual exclusions from both sides", () => {

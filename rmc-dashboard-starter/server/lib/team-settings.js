@@ -16,7 +16,6 @@ export const DEFAULT_TEAM_SETTINGS = {
   exclude_evict_from_rent: true,
   commercial_tenant_type: "Commercial",
   commercial_tenant_statuses: ["Current"],
-  commercial_insurance_bonus: false,
   inspection_name_contains: "building walkthrough",
   inspection_completed_statuses: ["Done", "Completed", "Complete", "Inspected", "Closed", "Signed"],
   inspection_excluded_statuses: ["Scheduled", "Pending", "In Progress", "In-Progress", "New", "Canceled", "Cancelled"],

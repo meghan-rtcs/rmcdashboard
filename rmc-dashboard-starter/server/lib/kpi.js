@@ -339,6 +339,10 @@ export function seedKpiConfig() {
     }
     run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('commercial_tiers_v1', '1')");
   }
+  if (!one("SELECT value FROM app_state WHERE key = 'commercial_insurance_scored_v1'").value) {
+    run("DELETE FROM team_settings WHERE key = 'commercial_insurance_bonus'");
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('commercial_insurance_scored_v1', '1')");
+  }
   if (!one("SELECT value FROM app_state WHERE key = 'vacancy_whole_unit_354b'").value) {
     run(`INSERT INTO vacancy_exclusions (unit_id, property_name, unit_name, start_date, end_date, note, created_at)
          VALUES ('', '', '354B 11th Avenue', '', '', '', ?)`, [new Date().toISOString()]);
@@ -922,7 +926,7 @@ export function computeTeamQuarter(quarter, propertyGroupScope = "configured", {
       tiers: c.tiers, active: !!c.active, configured,
       value: comp.value, detail: comp.detail || null, dataQuality: comp.dataQuality || null,
       propertyScope,
-      countsTowardBonus: c.id !== "bk_commercial_ins" || settings.commercial_insurance_bonus === true,
+      countsTowardBonus: true,
       thresholdStrict: c.id === "bk_delinquent_rent",
       inScope: comp.inScope == null ? null : comp.inScope,
       tier, payout: 0, maxPayout: 0,
@@ -1039,7 +1043,7 @@ function rescoreSnapshot(payload, quarter, settings = getTeamSettings()) {
     return { ...k, label: c.label, description: c.description, direction: c.direction, unit: c.unit, tiers: c.tiers,
       configured: !!c.active && ["good", "better", "best"].some((t) => c.tiers[t]?.threshold != null),
       active: !!c.active, thresholdStrict: c.id === "bk_delinquent_rent",
-      countsTowardBonus: k.id === "bk_commercial_ins" ? settings.commercial_insurance_bonus === true : true,
+      countsTowardBonus: true,
       tier, payout: 0, maxPayout: 0,
       dataQuality: k.value == null ? (k.dataQuality || "Unavailable historical point-in-time metric.") : k.dataQuality };
   });
