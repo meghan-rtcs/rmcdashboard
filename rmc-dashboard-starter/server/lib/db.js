@@ -211,7 +211,8 @@ function migrate() {
       synced_at TEXT
     );
 
-    -- Guest cards / inquiries (from guest_card_inquiries)
+    -- Guest card inquiries (from guest_card_inquiries). The report is one row
+    -- per inquiry, so guest_card_id is what makes a guest card unique.
     CREATE TABLE IF NOT EXISTS guest_cards (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       property_name TEXT, property_id TEXT,
@@ -220,6 +221,9 @@ function migrate() {
       source TEXT,
       status TEXT,
       received_date TEXT,
+      last_activity_date TEXT,
+      guest_card_id TEXT,
+      inquiry_id TEXT,
       assigned_user TEXT,
       synced_at TEXT
     );
@@ -476,6 +480,11 @@ function migrate() {
   addCol("vendors", "tags", "TEXT");
   addCol("vendors", "insurance_exempt", "INTEGER");
   addCol("vendors", "exempt_tag", "TEXT");
+  addCol("guest_cards", "last_activity_date", "TEXT");
+  addCol("guest_cards", "guest_card_id", "TEXT");
+  addCol("guest_cards", "inquiry_id", "TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_guest_cards_guest ON guest_cards(guest_card_id)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_guest_cards_received ON guest_cards(received_date)");
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────

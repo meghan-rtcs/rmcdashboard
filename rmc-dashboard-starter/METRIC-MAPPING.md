@@ -42,13 +42,13 @@ Use this as the blueprint for the aggregator.
 
 | Metric | RMC: AF Table | SQL |
 |---|---|---|
-| Inquiries (Guest Cards) | `guest_cards` | `SELECT COUNT(*) FROM guest_cards WHERE received_date >= date('now','-30 days')` |
-| Inquiries by Source | `guest_cards` | `GROUP BY source` |
-| Active Prospects | `guest_cards` | `WHERE status IN ('active','prequalified','waitlisted')` |
+| Inquiries (Guest Cards) | `guest_cards` | Unique `guest_card_id` whose inquiry received date is in the period, all statuses |
+| Inquiries by Source | `guest_cards` | Same unique guest cards, one source each |
+| Active Prospects | `guest_cards` | Unique `guest_card_id`, all time, status Active, Pre-Qualified, or Waitlisted |
 | Showings Scheduled | `showings` | `WHERE status='Scheduled'` |
 | Showings Completed | `showings` | `WHERE status='Completed'` |
 | Applications | `applications` | `WHERE received_date >= date('now','-30 days')` |
-| Approved | `applications` | `WHERE status='Approved'` |
+| Approved | `applications` | Status Approved or Converted, received in the period |
 | Converted (Leased) | `applications` | `WHERE status='Converted'` |
 | Units on Market | `vacancies` | `SELECT COUNT(*) FROM vacancies` |
 

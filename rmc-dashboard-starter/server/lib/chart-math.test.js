@@ -142,7 +142,7 @@ test("marketing and maintenance charts use one population for the number and the
   assert.equal(marketing.funnel.period, "this_month");
   assert.equal(marketing.funnel.inquiries, 4);
   assert.equal(marketing.funnel.applications, 10);
-  assert.equal(marketing.funnel.approved, 6);
+  assert.equal(marketing.funnel.approved, 4);
   assert.equal(marketing.funnel.converted, 3);
   assert.ok(marketing.funnel.approved <= marketing.funnel.applications);
   assert.ok(marketing.funnel.converted <= marketing.funnel.approved);
@@ -150,8 +150,8 @@ test("marketing and maintenance charts use one population for the number and the
   assert.equal(stages.every((stage) => stage.period === "this_month"), true);
   assert.equal(stageLabel(stages[1], 1), DASH);
   assert.equal(stages[1].arrow, null);
-  assert.equal(stageLabel(stages[2], 2), "60% \u2193");
-  assert.equal(stageLabel(stages[3], 3), "50% \u2193");
+  assert.equal(stageLabel(stages[2], 2), "40% \u2193");
+  assert.equal(stageLabel(stages[3], 3), "75% \u2193");
 
   assert.equal(marketing.showingsTotal, 4);
   assert.equal(marketing.showingsCompleted, 1);

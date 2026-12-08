@@ -1,6 +1,7 @@
 // ── AppFolio → SQLite sync ───────────────────────────────────────────────────
 import { appfolio } from "./appfolio.js";
 import { getDb, clearTable, upsertMany, run, queryOne } from "./db.js";
+import { countActiveProspects, daysAgoIso } from "./aggregator.js";
 import { recordOccupancyMonth } from "./occupancy-history.js";
 import { DEFAULT_TEAM_SETTINGS } from "./team-settings.js";
 import { addDays, applyVendorTagExemption, mapChargeDetailRow, mapInspectionDetailRow, nonRevenueDates } from "./team-metrics.js";
@@ -87,6 +88,79 @@ export function propertyGroupValues(record) {
       return label ? { id: label, label, field: key } : null;
     }).filter(Boolean);
   });
+}
+
+// Inquiry received dates are kept as the calendar date on the report value.
+// A timezone suffix is not converted; last activity and latest interest are
+// separate fields and are not treated as the inquiry date.
+export function reportCalendarDate(value) {
+  const s = String(value ?? "").trim();
+  if (!s) return "";
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(s);
+  if (us) return `${us[3]}-${us[1].padStart(2, "0")}-${us[2].padStart(2, "0")}`;
+  return "";
+}
+
+export const GUEST_CARD_HISTORY_START = "2000-01-01";
+
+export function guestCardSyncWindows(todayIso, start = GUEST_CARD_HISTORY_START) {
+  const startYear = Number(String(start).slice(0, 4));
+  const endYear = Number(String(todayIso).slice(0, 4));
+  const windows = [];
+  for (let year = startYear; year <= endYear; year++) {
+    const from = `${year}-01-01`;
+    const to = year === endYear ? String(todayIso).slice(0, 10) : `${year}-12-31`;
+    if (from <= to) windows.push([from, to]);
+  }
+  return windows;
+}
+
+export function mapGuestCardRow(r, synced_at) {
+  const record = r || {};
+  return {
+    property_name: record.property_name || record.property || "",
+    property_id: record.property_id ? String(record.property_id) : "",
+    unit: record.unit || "",
+    unit_id: record.unit_id ? String(record.unit_id) : "",
+    prospect_name: record.name || record.prospect_name || "",
+    source: record.source || record.guest_card_source || "",
+    status: record.status || "",
+    received_date: reportCalendarDate(record.received || record.received_date || record.received_on),
+    last_activity_date: reportCalendarDate(record.last_activity_date),
+    guest_card_id: String(record.guest_card_id || record.guest_card_uuid || "").trim(),
+    inquiry_id: record.inquiry_id != null && record.inquiry_id !== "" ? String(record.inquiry_id) : "",
+    assigned_user: record.assigned_user || "",
+    synced_at,
+  };
+}
+
+// Asks for the inquiry-received window explicitly. A 400 retries once without
+// that parameter so an older reports API still returns rows.
+export async function fetchGuestCardWindow(request, from, to) {
+  const common = { guest_card_statuses: ["all"] };
+  try {
+    return await request(from, to, { ...common, filter_date_range_by: "inquiry" });
+  } catch (e) {
+    if (!/\b400\b/.test(String(e && e.message || ""))) throw e;
+    return request(from, to, common);
+  }
+}
+
+// Active prospects are all-time, so this is not limited to the trailing year.
+// One wide pull is tried first; a rejection falls back to calendar years.
+export async function loadGuestCardRows(fetchInquiries, todayIso) {
+  try {
+    return await fetchInquiries(GUEST_CARD_HISTORY_START, todayIso);
+  } catch (wideError) {
+    console.warn("[sync] guest card full history failed, fetching year by year:", wideError.message);
+    const rows = [];
+    for (const [from, to] of guestCardSyncWindows(todayIso)) {
+      rows.push(...await fetchInquiries(from, to));
+    }
+    return rows;
+  }
 }
 
 export async function syncAll() {
@@ -461,26 +535,29 @@ export async function syncAll() {
     console.log(`[sync] Properties: ${mapped.length}`);
   } catch (e) { errors.push(`properties: ${e.message}`); console.error("[sync]", e.message); }
 
-  // ── 10. Guest Cards (trailing 12 months) ────────────────────────────────
+  // ── 10. Guest card inquiries (full history) ─────────────────────────────
+  // The leasing tile needs every guest card still Active, Pre-Qualified, or
+  // Waitlisted, not only inquiries from the trailing year. Period inquiries
+  // are filtered later by received_date.
   try {
-    const rows = await appfolio.guestCardInquiries(yearAgoIso, todayIso, { guest_card_statuses: ["all"] });
+    const rows = await loadGuestCardRows(
+      (from, to) => fetchGuestCardWindow(
+        (start, end, body) => appfolio.guestCardInquiries(start, end, body),
+        from,
+        to
+      ),
+      todayIso
+    );
+    if (!Array.isArray(rows)) throw new Error("guest card inquiries did not return a list");
     clearTable("guest_cards");
-    const mapped = rows.map(r => ({
-      property_name: r.property_name || r.property || "",
-      property_id: r.property_id ? String(r.property_id) : "",
-      unit: r.unit || "", unit_id: r.unit_id ? String(r.unit_id) : "",
-      prospect_name: r.name || r.prospect_name || "",
-      source: r.source || r.guest_card_source || "",
-      status: r.status || "",
-      received_date: (r.received || r.received_date || r.received_on || "").slice(0, 10),
-      assigned_user: r.assigned_user || "",
-      synced_at,
-    }));
+    const mapped = rows.map((r) => mapGuestCardRow(r, synced_at));
     const cols = ["property_name","property_id","unit","unit_id","prospect_name",
-      "source","status","received_date","assigned_user","synced_at"];
+      "source","status","received_date","last_activity_date","guest_card_id","inquiry_id",
+      "assigned_user","synced_at"];
     if (mapped.length) upsertMany("guest_cards", mapped, cols);
     totalRecords += mapped.length;
-    console.log(`[sync] Guest cards: ${mapped.length}`);
+    const since90 = daysAgoIso(90);
+    console.log(`[sync] Guest cards: ${mapped.length} inquiry rows; active prospects ${countActiveProspects()} all-time unique; ${countActiveProspects(since90)} with an inquiry or activity since ${since90}`);
   } catch (e) { errors.push(`guest_cards: ${e.message}`); console.error("[sync]", e.message); }
 
   // ── 11. Vendors ─────────────────────────────────────────────────────────
