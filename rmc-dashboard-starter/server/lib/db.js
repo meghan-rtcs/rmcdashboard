@@ -39,7 +39,11 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_units_status ON units(occupancy_status);
     CREATE INDEX IF NOT EXISTS idx_units_property ON units(property_id);
 
-    -- Delinquency (from delinquency report)
+    -- Delinquency (from delinquency report).
+    -- current_amount stores the 0-30 column (API 00_to30).
+    -- thirty_plus stores the 30+ column (API 30_plus).
+    -- Those two sum to amount_receivable. sixty_plus and ninety_plus are
+    -- unused; they are not part of that partition.
     CREATE TABLE IF NOT EXISTS delinquency (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       property_name TEXT, property_id TEXT,
