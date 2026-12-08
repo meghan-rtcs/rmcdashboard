@@ -304,6 +304,24 @@ export function seedKpiConfig() {
     }
     run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('pm_inspections_tiers_v3', '1')");
   }
+  if (!one("SELECT value FROM app_state WHERE key = 'inspection_status_labels_v1'").value) {
+    const completed = one("SELECT value FROM team_settings WHERE key = 'inspection_completed_statuses'");
+    const excluded = one("SELECT value FROM team_settings WHERE key = 'inspection_excluded_statuses'");
+    if (completed.value || excluded.value) {
+      const oldCompleted = JSON.stringify(["Done", "Completed", "Complete"]);
+      const oldExcluded = JSON.stringify(["Scheduled", "Pending", "In Progress", "In-Progress", "New"]);
+      const nowIso = new Date().toISOString();
+      if (completed.value === oldCompleted) {
+        run("UPDATE team_settings SET value = ?, updated_at = ? WHERE key = 'inspection_completed_statuses'",
+          [JSON.stringify(DEFAULT_TEAM_SETTINGS.inspection_completed_statuses), nowIso]);
+      }
+      if (excluded.value === oldExcluded) {
+        run("UPDATE team_settings SET value = ?, updated_at = ? WHERE key = 'inspection_excluded_statuses'",
+          [JSON.stringify(DEFAULT_TEAM_SETTINGS.inspection_excluded_statuses), nowIso]);
+      }
+      run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('inspection_status_labels_v1', '1')");
+    }
+  }
   if (!one("SELECT value FROM app_state WHERE key = 'commercial_tiers_v1'").value) {
     const existing = one("SELECT tiers FROM kpi_config WHERE id = 'bk_commercial_ins'");
     if (existing.tiers) {

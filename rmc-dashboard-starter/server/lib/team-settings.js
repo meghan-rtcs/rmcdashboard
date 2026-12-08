@@ -18,8 +18,8 @@ export const DEFAULT_TEAM_SETTINGS = {
   commercial_tenant_statuses: ["Current"],
   commercial_insurance_bonus: false,
   inspection_name_contains: "building walkthrough",
-  inspection_completed_statuses: ["Done", "Completed", "Complete"],
-  inspection_excluded_statuses: ["Scheduled", "Pending", "In Progress", "In-Progress", "New"],
+  inspection_completed_statuses: ["Done", "Completed", "Complete", "Inspected", "Closed", "Signed"],
+  inspection_excluded_statuses: ["Scheduled", "Pending", "In Progress", "In-Progress", "New", "Canceled", "Cancelled"],
   inspection_include_non_revenue: true,
   rent_charge_lookback_months: 24,
   discretionary_max_by_role: {
