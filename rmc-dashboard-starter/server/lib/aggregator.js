@@ -7,6 +7,7 @@ import { query, queryOne } from "./db.js";
 import { appfolio } from "./appfolio.js";
 import { occupancyHistory } from "./occupancy-history.js";
 import { getSheetSyncStatus } from "./sheets.js";
+import { funnelStages, showingChartParts } from "./chart-math.js";
 const num = (v) => (v == null || isNaN(v) ? 0 : Number(v));
 const round = (v, d = 1) => {
   const f = Math.pow(10, d);
@@ -280,7 +281,7 @@ async function buildFinancials() {
   };
 }
 
-function buildMarketing(range) {
+export function buildMarketing(range) {
   const inquiries = num(
     one(
       `SELECT COUNT(*) c FROM guest_cards WHERE ${within("received_date", range)}`
@@ -320,31 +321,40 @@ function buildMarketing(range) {
     `SELECT COALESCE(NULLIF(source,''),'Unknown') source, COUNT(*) count FROM guest_cards WHERE ${within("received_date", range)} GROUP BY source ORDER BY count DESC LIMIT 12`
   ).map((r) => ({ source: r.source, count: num(r.count) }));
 
-  // Conversion funnel over the selected date window so each stage is a strict
-  // subset of the one above it. "Approved" = applications that passed screening
-  // (approved, now converting, or fully converted/leased); "Converted" = leases
-  // signed.
+  // Every stage uses the selected activity period on received_date.
+  // Inquiries are guest cards. Applications, approved, and converted are
+  // rental applications in that same window. Approved = passed screening
+  // (Approved, Converting, or Converted). Converted = status Converted.
+  // Those two are subsets of applications. Inquiries are a different source,
+  // so a later count can exceed an earlier one; the rate is withheld then.
+  const period = normalizeRange(range);
+  const applications = num(
+    one(
+      `SELECT COUNT(*) c FROM applications WHERE ${within("received_date", range)}`
+    ).c
+  );
+  const approved = num(
+    one(
+      `SELECT COUNT(*) c FROM applications WHERE status IN ('Approved','Converting','Converted') AND ${within("received_date", range)}`
+    ).c
+  );
+  const converted = num(
+    one(
+      `SELECT COUNT(*) c FROM applications WHERE status = 'Converted' AND ${within("received_date", range)}`
+    ).c
+  );
   const funnel = {
-    inquiries: num(
-      one(
-        `SELECT COUNT(*) c FROM guest_cards WHERE ${within("received_date", range)}`
-      ).c
-    ),
-    applications: num(
-      one(
-        `SELECT COUNT(*) c FROM applications WHERE ${within("received_date", range)}`
-      ).c
-    ),
-    approved: num(
-      one(
-        `SELECT COUNT(*) c FROM applications WHERE status IN ('Approved','Converting','Converted') AND ${within("received_date", range)}`
-      ).c
-    ),
-    converted: num(
-      one(
-        `SELECT COUNT(*) c FROM applications WHERE status = 'Converted' AND ${within("received_date", range)}`
-      ).c
-    ),
+    period,
+    inquiries,
+    applications,
+    approved,
+    converted,
+    stages: funnelStages([
+      { label: "Inquiries", value: inquiries, period },
+      { label: "Applications", value: applications, period },
+      { label: "Approved", value: approved, period },
+      { label: "Converted", value: converted, period },
+    ]),
   };
 
   return {
@@ -354,16 +364,21 @@ function buildMarketing(range) {
     showingsCompleted,
     showingCompletionRate,
     noShows,
+    showingsChart: showingChartParts(showingsTotal, showingsCompleted, noShows),
     unitsOnMarket,
     inquiriesBySource,
     funnel,
   };
 }
 
-function buildMaintenance(range) {
+// Open work orders are a current-state count. Priority slices use the same
+// predicate so the chart total is the open count, not every synced row.
+const WO_OPEN = "status NOT IN ('Completed','Canceled','Completed No Need To Bill')";
+
+export function buildMaintenance(range) {
   const openWorkOrders = num(
     one(
-      "SELECT COUNT(*) c FROM work_orders WHERE status NOT IN ('Completed','Canceled','Completed No Need To Bill')"
+      `SELECT COUNT(*) c FROM work_orders WHERE ${WO_OPEN}`
     ).c
   );
   const avgDaysToComplete = round(
@@ -375,7 +390,7 @@ function buildMaintenance(range) {
   );
 
   const priorityRows = many(
-    "SELECT LOWER(COALESCE(priority,'')) priority, COUNT(*) c FROM work_orders GROUP BY LOWER(priority)"
+    `SELECT LOWER(COALESCE(priority,'')) priority, COUNT(*) c FROM work_orders WHERE ${WO_OPEN} GROUP BY LOWER(priority)`
   );
   const byPriority = { urgent: 0, normal: 0, low: 0 };
   for (const r of priorityRows) {
@@ -403,7 +418,6 @@ function buildMaintenance(range) {
 
 // ── Operations (billable hours, move-in quality, WO aging, insurance) ──────
 
-const WO_OPEN = "status NOT IN ('Completed','Canceled','Completed No Need To Bill')";
 // Work considered part of a normal unit turn — excluded when judging whether a
 // move-in generated maintenance requests.
 const TURNOVER_WO =
@@ -903,12 +917,12 @@ function drillRegistry(range, propertyGroupScope = "configured") {
     `SELECT property_name, unit, description, priority, work_order_type, status, created_date FROM work_orders WHERE completed_date IS NOT NULL AND completed_date != '' ORDER BY completed_date DESC LIMIT ${LIM}`);
   const urgentLike = "(LOWER(priority) LIKE '%urgent%' OR LOWER(priority) LIKE '%high%' OR LOWER(priority) LIKE '%emergency%')";
   const lowLike = "LOWER(priority) LIKE '%low%'";
-  dd.woUrgent = make("Urgent / High Priority Work Orders", woCols,
-    `SELECT property_name, unit, description, priority, work_order_type, status, created_date FROM work_orders WHERE ${urgentLike} ORDER BY created_date DESC LIMIT ${LIM}`);
-  dd.woLow = make("Low Priority Work Orders", woCols,
-    `SELECT property_name, unit, description, priority, work_order_type, status, created_date FROM work_orders WHERE ${lowLike} ORDER BY created_date DESC LIMIT ${LIM}`);
-  dd.woNormal = make("Normal Priority Work Orders", woCols,
-    `SELECT property_name, unit, description, priority, work_order_type, status, created_date FROM work_orders WHERE NOT ${urgentLike} AND NOT ${lowLike} ORDER BY created_date DESC LIMIT ${LIM}`);
+  dd.woUrgent = make("Open Urgent Work Orders", woCols,
+    `SELECT property_name, unit, description, priority, work_order_type, status, created_date FROM work_orders WHERE ${woOpen} AND ${urgentLike} ORDER BY created_date DESC LIMIT ${LIM}`);
+  dd.woLow = make("Open Low Priority Work Orders", woCols,
+    `SELECT property_name, unit, description, priority, work_order_type, status, created_date FROM work_orders WHERE ${woOpen} AND ${lowLike} ORDER BY created_date DESC LIMIT ${LIM}`);
+  dd.woNormal = make("Open Normal Priority Work Orders", woCols,
+    `SELECT property_name, unit, description, priority, work_order_type, status, created_date FROM work_orders WHERE ${woOpen} AND NOT ${urgentLike} AND NOT ${lowLike} ORDER BY created_date DESC LIMIT ${LIM}`);
   dd.woUnitTurn = make("Unit Turn Work Orders", woCols,
     `SELECT property_name, unit, description, priority, work_order_type, status, created_date FROM work_orders WHERE LOWER(work_order_type) LIKE '%turn%' ORDER BY created_date DESC LIMIT ${LIM}`);
 

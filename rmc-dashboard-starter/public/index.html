@@ -365,28 +365,38 @@
       );
     }
 
+    function donutCenterTotal(data) {
+      const values = data && typeof data === "object" ? Object.values(data) : [];
+      return values.reduce((sum, value) => {
+        const n = Number(value);
+        return sum + (Number.isFinite(n) && n > 0 ? n : 0);
+      }, 0);
+    }
+
     function Donut({ data, size = 104, thickness = 16, colors = {} }) {
-      const entries = Object.entries(data).filter(([, v]) => v > 0);
-      const total = entries.reduce((a, [, v]) => a + v, 0) || 1;
+      const entries = Object.entries(data).filter(([, v]) => Number(v) > 0);
+      const sum = donutCenterTotal(data);
+      const ring = sum || 1;
       const r = (size - thickness) / 2, cx = size / 2, cy = size / 2, CIRC = 2 * Math.PI * r;
       let acc = 0;
       return (
         <svg width={size} height={size} style={{ display: "block", flexShrink: 0 }}>
           <circle cx={cx} cy={cy} r={r} fill="none" stroke={C.grid} strokeWidth={thickness} />
           {entries.map(([k, v], i) => {
-            const frac = v / total, dash = frac * CIRC, offset = -acc * CIRC;
+            const frac = Number(v) / ring, dash = frac * CIRC, offset = -acc * CIRC;
             acc += frac;
             return <circle key={i} cx={cx} cy={cy} r={r} fill="none" stroke={colors[k] || C.muted} strokeWidth={thickness} strokeDasharray={dash + " " + (CIRC - dash)} strokeDashoffset={offset} transform={"rotate(-90 " + cx + " " + cy + ")"} />;
           })}
-          <text x={cx} y={cy - 2} textAnchor="middle" fontSize="22" fontWeight="300" fill={C.black} fontFamily="'Outfit', sans-serif">{total.toLocaleString()}</text>
+          <text x={cx} y={cy - 2} textAnchor="middle" fontSize="22" fontWeight="300" fill={C.black} fontFamily="'Outfit', sans-serif">{sum.toLocaleString()}</text>
           <text x={cx} y={cy + 14} textAnchor="middle" fontSize="8.5" fill={C.muted} fontFamily="'Outfit', sans-serif" letterSpacing="1">TOTAL</text>
         </svg>
       );
     }
 
     function DonutCard({ title, subtitle, data, colors, drill }) {
-      const entries = Object.entries(data).filter(([, v]) => v > 0);
-      const total = entries.reduce((a, [, v]) => a + v, 0) || 1;
+      const entries = Object.entries(data).filter(([, v]) => Number(v) > 0);
+      const sum = donutCenterTotal(data);
+      const total = sum || 1;
       return (
         <ChartCard title={title} subtitle={subtitle} drill={drill}>
           <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
@@ -425,19 +435,19 @@
     }
 
     function Funnel({ steps, color = C.gold }) {
-      const max = Math.max(...steps.map((s) => s.value), 1);
+      const max = Math.max(...steps.map((s) => Number(s.value) || 0), 1);
       return (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           {steps.map((s, i) => {
-            const w = (s.value / max) * 100;
-            const conv = i > 0 && steps[i - 1].value ? ((s.value / steps[i - 1].value) * 100).toFixed(0) + "%" : null;
+            const value = Number(s.value) || 0;
+            const w = (value / max) * 100;
             return (
-              <div key={i}>
+              <div key={s.label || i}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontSize: 11.5, marginBottom: 3 }}>
                   <span style={{ color: C.black, fontWeight: 500 }}>{s.label}</span>
                   <span style={{ color: C.muted, fontVariantNumeric: "tabular-nums" }}>
-                    <b style={{ color: C.black }}>{Number(s.value).toLocaleString()}</b>
-                    {conv && <span style={{ marginLeft: 6, fontSize: 10, color: "#B8AF9C" }}>{conv} ↓</span>}
+                    <b style={{ color: C.black }}>{value.toLocaleString()}</b>
+                    {i > 0 && s.rate != null && <span style={{ marginLeft: 6, fontSize: 10, color: "#B8AF9C" }}>{s.rate}{s.arrow === "down" ? " \u2193" : ""}</span>}
                   </span>
                 </div>
                 <div style={{ width: Math.max(w, 3) + "%", minWidth: 24, height: 18, background: "linear-gradient(90deg," + color + "," + color + "cc)", borderRadius: "3px 9px 9px 3px", opacity: 0.45 + (i / steps.length) * 0.55 }} />
@@ -514,12 +524,7 @@
         { label: "60+ days", value: f.aging.sixtyPlus, color: C.darkGold },
         { label: "90+ days", value: f.aging.ninetyPlus, color: C.red },
       ];
-      const funnelSteps = [
-        { label: "Inquiries", value: m.funnel.inquiries },
-        { label: "Applications", value: m.funnel.applications },
-        { label: "Approved", value: m.funnel.approved },
-        { label: "Converted", value: m.funnel.converted },
-      ];
+      const funnelSteps = (m.funnel && m.funnel.stages) || [];
       const sources = (m.inquiriesBySource || []).slice(0, 6).map((r) => ({ label: r.source, value: r.count }));
 
       return (
@@ -623,12 +628,8 @@
 
     function LeasingTab({ d, rangeLabel }) {
       const m = d.marketing, l = d.leasing;
-      const funnelSteps = [
-        { label: "Inquiries", value: m.funnel.inquiries },
-        { label: "Applications", value: m.funnel.applications },
-        { label: "Approved", value: m.funnel.approved },
-        { label: "Converted", value: m.funnel.converted },
-      ];
+      const funnelSteps = (m.funnel && m.funnel.stages) || [];
+      const showingsData = m.showingsChart || { Completed: 0, "No-shows": 0, Other: 0 };
       const sources = (m.inquiriesBySource || []).slice(0, 8).map((r) => ({ label: r.source, value: r.count }));
       return (
         <div>
@@ -642,8 +643,8 @@
             </ChartCard>
           </div>
           <div style={gridCols(2)}>
-            <DonutCard title={"Showings · " + rangeLabel} subtitle={m.showingsTotal + " scheduled"} drill="showings"
-              data={{ Completed: m.showingsCompleted, "No-shows": m.noShows, Other: Math.max(m.showingsTotal - m.showingsCompleted - m.noShows, 0) }}
+            <DonutCard title={"Showings · " + rangeLabel} subtitle={donutCenterTotal(showingsData) + " scheduled"} drill="showings"
+              data={showingsData}
               colors={{ Completed: C.green, "No-shows": C.red, Other: C.amber }} />
             <DonutCard title="Lease composition" subtitle="Fixed-term vs month-to-month" drill="fixedLeases"
               data={{ "Fixed-term": l.fixedLeases, "Month-to-month": l.mtmLeases }}
