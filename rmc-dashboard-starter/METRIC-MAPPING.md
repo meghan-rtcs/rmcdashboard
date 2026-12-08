@@ -44,7 +44,7 @@ Use this as the blueprint for the aggregator.
 |---|---|---|
 | Inquiries (Guest Cards) | `guest_cards` | Unique `guest_card_id` whose inquiry received date is in the period, all statuses |
 | Inquiries by Source | `guest_cards` | Same unique guest cards, one source each |
-| Active Prospects | `guest_cards` | Unique `guest_card_id`, all time, status Active, Pre-Qualified, or Waitlisted |
+| Active Prospects | `guest_cards` | Unique `guest_card_id`, status Active, Pre-Qualified, or Waitlisted, with an inquiry received date or last activity in the last 90 days |
 | Showings Scheduled | `showings` | `WHERE status='Scheduled'` |
 | Showings Completed | `showings` | `WHERE status='Completed'` |
 | Applications | `applications` | `WHERE received_date >= date('now','-30 days')` |

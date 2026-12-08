@@ -117,6 +117,43 @@ export function guestCardSyncWindows(todayIso, start = GUEST_CARD_HISTORY_START)
   return windows;
 }
 
+function idString(value) {
+  if (value == null) return "";
+  return String(value).trim();
+}
+
+// guest_card_id is the guest card. inquiry_id is one row per inquiry and must
+// not be used as the card. When those two values are the same, the payload put
+// the inquiry id in the guest-card field, so the uuid is the card.
+export function guestCardIdentity(record) {
+  const row = record || {};
+  const inquiryId = idString(row.inquiry_id ?? row.inquiryid);
+  const cardId = idString(row.guest_card_id ?? row.guest_cardid ?? row.guestcard_id);
+  const uuid = idString(row.guest_card_uuid ?? row.guestcard_uuid);
+  if (cardId && cardId !== inquiryId) return cardId;
+  if (uuid) return uuid;
+  if (cardId && !inquiryId) return cardId;
+  return "";
+}
+
+// Id columns are omitted from the default report payload. Asking for them is
+// what makes a repeated guest card collapse to one.
+export const GUEST_CARD_INQUIRY_COLUMNS = [
+  "name",
+  "received",
+  "last_activity_date",
+  "source",
+  "status",
+  "property",
+  "unit",
+  "assigned_user",
+  "guest_card_id",
+  "guest_card_uuid",
+  "inquiry_id",
+  "property_id",
+  "unit_id",
+];
+
 export function mapGuestCardRow(r, synced_at) {
   const record = r || {};
   return {
@@ -129,22 +166,32 @@ export function mapGuestCardRow(r, synced_at) {
     status: record.status || "",
     received_date: reportCalendarDate(record.received || record.received_date || record.received_on),
     last_activity_date: reportCalendarDate(record.last_activity_date),
-    guest_card_id: String(record.guest_card_id || record.guest_card_uuid || "").trim(),
-    inquiry_id: record.inquiry_id != null && record.inquiry_id !== "" ? String(record.inquiry_id) : "",
+    guest_card_id: guestCardIdentity(record),
+    inquiry_id: idString(record.inquiry_id ?? record.inquiryid),
     assigned_user: record.assigned_user || "",
     synced_at,
   };
 }
 
-// Asks for the inquiry-received window explicitly. A 400 retries once without
-// that parameter so an older reports API still returns rows.
+function isBadRequest(error) {
+  return /\b400\b/.test(String(error && error.message || ""));
+}
+
+// Asks for guest-card id columns and the inquiry-received window. A 400 drops
+// the date filter first and keeps the id columns; a second 400 drops the columns.
 export async function fetchGuestCardWindow(request, from, to) {
-  const common = { guest_card_statuses: ["all"] };
+  const statuses = { guest_card_statuses: ["all"] };
+  const withColumns = { ...statuses, columns: GUEST_CARD_INQUIRY_COLUMNS };
   try {
-    return await request(from, to, { ...common, filter_date_range_by: "inquiry" });
+    return await request(from, to, { ...withColumns, filter_date_range_by: "inquiry" });
   } catch (e) {
-    if (!/\b400\b/.test(String(e && e.message || ""))) throw e;
-    return request(from, to, common);
+    if (!isBadRequest(e)) throw e;
+    try {
+      return await request(from, to, withColumns);
+    } catch (e2) {
+      if (!isBadRequest(e2)) throw e2;
+      return request(from, to, { ...statuses, filter_date_range_by: "inquiry" });
+    }
   }
 }
 
@@ -536,9 +583,9 @@ export async function syncAll() {
   } catch (e) { errors.push(`properties: ${e.message}`); console.error("[sync]", e.message); }
 
   // ── 10. Guest card inquiries (full history) ─────────────────────────────
-  // The leasing tile needs every guest card still Active, Pre-Qualified, or
-  // Waitlisted, not only inquiries from the trailing year. Period inquiries
-  // are filtered later by received_date.
+  // Active prospects keep a card whose inquiry is old when its last activity
+  // is inside 90 days, so the pull is not limited to the trailing year.
+  // Period inquiries are filtered later by received_date.
   try {
     const rows = await loadGuestCardRows(
       (from, to) => fetchGuestCardWindow(
@@ -557,7 +604,12 @@ export async function syncAll() {
     if (mapped.length) upsertMany("guest_cards", mapped, cols);
     totalRecords += mapped.length;
     const since90 = daysAgoIso(90);
-    console.log(`[sync] Guest cards: ${mapped.length} inquiry rows; active prospects ${countActiveProspects()} all-time unique; ${countActiveProspects(since90)} with an inquiry or activity since ${since90}`);
+    const blankIds = queryOne("SELECT COUNT(*) c FROM guest_cards WHERE TRIM(COALESCE(guest_card_id,'')) = ''") || {};
+    const distinctIds = queryOne("SELECT COUNT(DISTINCT guest_card_id) c FROM guest_cards WHERE TRIM(COALESCE(guest_card_id,'')) != ''") || {};
+    console.log(`[sync] Guest cards: ${mapped.length} inquiry rows; blank guest_card_id ${blankIds.c || 0}; distinct guest_card_id ${distinctIds.c || 0}; active prospects ${countActiveProspects(since90)} with an inquiry or activity since ${since90}; all-time unique ${countActiveProspects()}`);
+    if (mapped.length && Number(blankIds.c) === mapped.length) {
+      console.warn("[sync] guest card inquiries returned no guest_card_id; counts cannot dedupe by guest card");
+    }
   } catch (e) { errors.push(`guest_cards: ${e.message}`); console.error("[sync]", e.message); }
 
   // ── 11. Vendors ─────────────────────────────────────────────────────────

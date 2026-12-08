@@ -5,6 +5,8 @@ import { getDb, query, run } from "./db.js";
 import {
   fetchGuestCardWindow,
   GUEST_CARD_HISTORY_START,
+  GUEST_CARD_INQUIRY_COLUMNS,
+  guestCardIdentity,
   guestCardSyncWindows,
   loadGuestCardRows,
   mapGuestCardRow,
@@ -48,6 +50,12 @@ test("inquiry received dates use the report calendar date, not interest or activ
   assert.equal(uuidOnly.received_date, "");
   assert.equal(uuidOnly.guest_card_id, "abc");
   assert.equal(uuidOnly.last_activity_date, "2026-12-02");
+
+  assert.equal(guestCardIdentity({ inquiry_id: 99 }), "");
+  assert.equal(guestCardIdentity({ guest_card_id: 99, inquiry_id: 99, guest_card_uuid: "card-uuid" }), "card-uuid");
+  assert.equal(mapGuestCardRow({ guest_card_id: 99, inquiry_id: 99 }, "synced").guest_card_id, "");
+  assert.equal(mapGuestCardRow({ inquiry_id: 55 }, "synced").guest_card_id, "");
+  assert.equal(mapGuestCardRow({ inquiry_id: 55 }, "synced").inquiry_id, "55");
 });
 
 test("guest card history is all-time, with a year fallback and a 400 retry", async () => {
@@ -78,6 +86,10 @@ test("guest card history is all-time, with a year fallback and a 400 retry", asy
   assert.equal(fetched.length, 1);
   assert.equal(bodies[0].body.filter_date_range_by, "inquiry");
   assert.deepEqual(bodies[0].body.guest_card_statuses, ["all"]);
+  assert.ok(bodies[0].body.columns.includes("guest_card_id"));
+  assert.ok(bodies[0].body.columns.includes("guest_card_uuid"));
+  assert.ok(bodies[0].body.columns.includes("inquiry_id"));
+  assert.deepEqual(bodies[1].body.columns, GUEST_CARD_INQUIRY_COLUMNS);
   assert.equal(bodies[1].body.filter_date_range_by, undefined);
 
   let attempts = 0;
@@ -234,11 +246,10 @@ test("leasing counts match unique guest cards and cumulative approval", async ()
   assert.ok(marketing.funnel.converted <= marketing.funnel.approved);
   assert.ok(marketing.funnel.approved <= marketing.funnel.applications);
 
-  // All-time unique active cards, including ancient ones. The 90-day figure
-  // is available and is not the tile.
-  assert.equal(marketing.activeProspects, 29);
+  // The tile is the 90-day active set. All-time stays available for the sync log.
+  assert.equal(marketing.activeProspects, 27);
   assert.equal(countActiveProspects(since90), 27);
-  assert.notEqual(marketing.activeProspects, countActiveProspects(since90));
+  assert.equal(countActiveProspects(), 29);
   assert.throws(() => countActiveProspects("yesterday"), /YYYY-MM-DD/);
 
   const inquiries = await getDrilldown("inquiries", "this_month");
@@ -251,10 +262,14 @@ test("leasing counts match unique guest cards and cumulative approval", async ()
   const active = await getDrilldown("activeProspects", "this_month");
   assert.equal(active.rows.length, marketing.activeProspects);
   const activeNames = new Set(active.rows.map((row) => row.prospect_name));
-  for (const name of ["Ancient active", "Recent activity", "Ancient prequalified", "Prospect 21", "Prospect 23", "Prospect 24"]) {
+  for (const name of ["Recent activity", "Prospect 21", "Prospect 23", "Prospect 24"]) {
     assert.equal(activeNames.has(name), true, name);
   }
-  for (const name of ["Prospect 27", "Last month", "Ancient inactive", "Cold"]) {
+  for (const name of ["Ancient active", "Ancient prequalified", "Prospect 27", "Last month", "Ancient inactive", "Cold"]) {
     assert.equal(activeNames.has(name), false, name);
   }
+
+  run("INSERT INTO guest_cards (inquiry_id, prospect_name, status, received_date, source) VALUES ('inq-x', 'Inquiry only A', 'Active', ?, 'Zillow')", [inPeriod]);
+  run("INSERT INTO guest_cards (inquiry_id, prospect_name, status, received_date, source) VALUES ('inq-y', 'Inquiry only B', 'Active', ?, 'Zillow')", [inPeriod]);
+  assert.equal(buildMarketing("this_month").inquiries, 29);
 });
