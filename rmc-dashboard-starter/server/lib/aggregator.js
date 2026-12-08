@@ -98,6 +98,46 @@ function within(col, range) {
 function rangeLabel(range) {
   return RANGE_LABELS[normalizeRange(range)];
 }
+
+// Guest card inquiries are one row per inquiry (and a card can repeat across
+// interests). Rows saved before guest_card_id existed still count once each.
+const GUEST_CARD_KEY = "COALESCE(NULLIF(TRIM(guest_card_id), ''), 'row-' || id)";
+// Active, Pre-Qualified, and Waitlisted, ignoring case, spaces, hyphens, and underscores.
+const ACTIVE_PROSPECT_STATUS =
+  "LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(status,'')), '-', ''), ' ', ''), '_', '')) IN ('active','prequalified','waitlisted')";
+// Cumulative approval: the application is Approved, or Converted (it reached
+// approval). Canceled, Denied, Converting, and every other status stay out.
+const REACHED_APPROVAL = "LOWER(TRIM(COALESCE(status,''))) IN ('approved','converted')";
+
+export function daysAgoIso(days, from = new Date()) {
+  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate() - Number(days));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// All-time unique active guest cards. Pass YYYY-MM-DD to also require an
+// inquiry received date or last activity on/after that day. The dashboard
+// tile does not pass it.
+export function countActiveProspects(since) {
+  if (since != null && since !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(String(since))) {
+    throw new Error("since must be YYYY-MM-DD");
+  }
+  const recent = since
+    ? ` AND (received_date >= '${since}' OR IFNULL(last_activity_date, '') >= '${since}')`
+    : "";
+  return num(one(
+    `SELECT COUNT(DISTINCT ${GUEST_CARD_KEY}) c FROM guest_cards WHERE ${ACTIVE_PROSPECT_STATUS}${recent}`
+  ).c);
+}
+
+function guestCardListSql(where, limit) {
+  return `SELECT prospect_name, property_name, source, status, received_date, assigned_user
+    FROM guest_cards
+    WHERE id IN (
+      SELECT MIN(id) FROM guest_cards WHERE ${where} GROUP BY ${GUEST_CARD_KEY}
+    )
+    ORDER BY received_date DESC
+    LIMIT ${limit}`;
+}
 // ── Sections ──────────────────────────────────────────────────────────────
 
 // Non-revenue units (unit directory `rentable` = No — the closest thing the
@@ -282,16 +322,13 @@ async function buildFinancials() {
 }
 
 export function buildMarketing(range) {
+  // Unique guest cards with an inquiry received date in the period, all statuses.
   const inquiries = num(
     one(
-      `SELECT COUNT(*) c FROM guest_cards WHERE ${within("received_date", range)}`
+      `SELECT COUNT(DISTINCT ${GUEST_CARD_KEY}) c FROM guest_cards WHERE ${within("received_date", range)}`
     ).c
   );
-  const activeProspects = num(
-    one(
-      "SELECT COUNT(*) c FROM guest_cards WHERE LOWER(status) IN ('active','prequalified','waitlisted')"
-    ).c
-  );
+  const activeProspects = countActiveProspects();
   const showingsTotal = num(
     one(
       `SELECT COUNT(*) c FROM showings WHERE ${within("showing_date", range)}`
@@ -318,15 +355,22 @@ export function buildMarketing(range) {
   const unitsOnMarket = num(one("SELECT COUNT(*) c FROM vacancies").c);
 
   const inquiriesBySource = many(
-    `SELECT COALESCE(NULLIF(source,''),'Unknown') source, COUNT(*) count FROM guest_cards WHERE ${within("received_date", range)} GROUP BY source ORDER BY count DESC LIMIT 12`
+    `SELECT COALESCE(NULLIF(source,''),'Unknown') source, COUNT(*) count
+     FROM guest_cards
+     WHERE id IN (
+       SELECT MIN(id) FROM guest_cards WHERE ${within("received_date", range)} GROUP BY ${GUEST_CARD_KEY}
+     )
+     GROUP BY 1
+     ORDER BY count DESC
+     LIMIT 12`
   ).map((r) => ({ source: r.source, count: num(r.count) }));
 
   // Every stage uses the selected activity period on received_date.
-  // Inquiries are guest cards. Applications, approved, and converted are
-  // rental applications in that same window. Approved = passed screening
-  // (Approved, Converting, or Converted). Converted = status Converted.
-  // Those two are subsets of applications. Inquiries are a different source,
-  // so a later count can exceed an earlier one; the rate is withheld then.
+  // Inquiries are unique guest cards. Applications, approved, and converted
+  // are rental applications in that same window. Approved means the current
+  // status is Approved or Converted. Converted means status Converted.
+  // Inquiries come from a different report, so a later count can exceed an
+  // earlier one; the rate is withheld then.
   const period = normalizeRange(range);
   const applications = num(
     one(
@@ -335,7 +379,7 @@ export function buildMarketing(range) {
   );
   const approved = num(
     one(
-      `SELECT COUNT(*) c FROM applications WHERE status IN ('Approved','Converting','Converted') AND ${within("received_date", range)}`
+      `SELECT COUNT(*) c FROM applications WHERE ${REACHED_APPROVAL} AND ${within("received_date", range)}`
     ).c
   );
   const converted = num(
@@ -867,9 +911,9 @@ function drillRegistry(range, propertyGroupScope = "configured") {
 
   // Marketing
   dd.inquiries = make(`Inquiries (${rangeLabel(range)})`, gcCols,
-    `SELECT prospect_name, property_name, source, status, received_date, assigned_user FROM guest_cards WHERE ${within("received_date", range)} ORDER BY received_date DESC LIMIT ${LIM}`);
+    guestCardListSql(within("received_date", range), LIM));
   dd.activeProspects = make("Active Prospects", gcCols,
-    `SELECT prospect_name, property_name, source, status, received_date, assigned_user FROM guest_cards WHERE LOWER(status) IN ('active','prequalified','waitlisted') ORDER BY received_date DESC LIMIT ${LIM}`);
+    guestCardListSql(ACTIVE_PROSPECT_STATUS, LIM));
   dd.showings = make(`Showings (${rangeLabel(range)})`, showCols,
     `SELECT property_name, unit, prospect_name, status, showing_date, assigned_user FROM showings WHERE ${within("showing_date", range)} ORDER BY showing_date DESC LIMIT ${LIM}`);
   dd.showingsCompleted = make("Completed Showings", showCols,
