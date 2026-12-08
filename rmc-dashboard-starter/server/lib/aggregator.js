@@ -114,19 +114,22 @@ export function daysAgoIso(days, from = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-// All-time unique active guest cards. Pass YYYY-MM-DD to also require an
-// inquiry received date or last activity on/after that day. The dashboard
-// tile does not pass it.
+// Unique active guest cards. Pass YYYY-MM-DD to also require an inquiry
+// received date or last activity on/after that day. The tile passes 90 days.
 export function countActiveProspects(since) {
   if (since != null && since !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(String(since))) {
     throw new Error("since must be YYYY-MM-DD");
   }
+  return num(one(
+    `SELECT COUNT(DISTINCT ${GUEST_CARD_KEY}) c FROM guest_cards WHERE ${activeProspectWhere(since)}`
+  ).c);
+}
+
+function activeProspectWhere(since) {
   const recent = since
     ? ` AND (received_date >= '${since}' OR IFNULL(last_activity_date, '') >= '${since}')`
     : "";
-  return num(one(
-    `SELECT COUNT(DISTINCT ${GUEST_CARD_KEY}) c FROM guest_cards WHERE ${ACTIVE_PROSPECT_STATUS}${recent}`
-  ).c);
+  return `${ACTIVE_PROSPECT_STATUS}${recent}`;
 }
 
 function guestCardListSql(where, limit) {
@@ -328,7 +331,7 @@ export function buildMarketing(range) {
       `SELECT COUNT(DISTINCT ${GUEST_CARD_KEY}) c FROM guest_cards WHERE ${within("received_date", range)}`
     ).c
   );
-  const activeProspects = countActiveProspects();
+  const activeProspects = countActiveProspects(daysAgoIso(90));
   const showingsTotal = num(
     one(
       `SELECT COUNT(*) c FROM showings WHERE ${within("showing_date", range)}`
@@ -912,8 +915,9 @@ function drillRegistry(range, propertyGroupScope = "configured") {
   // Marketing
   dd.inquiries = make(`Inquiries (${rangeLabel(range)})`, gcCols,
     guestCardListSql(within("received_date", range), LIM));
+  const activeSince = daysAgoIso(90);
   dd.activeProspects = make("Active Prospects", gcCols,
-    guestCardListSql(ACTIVE_PROSPECT_STATUS, LIM));
+    guestCardListSql(activeProspectWhere(activeSince), LIM));
   dd.showings = make(`Showings (${rangeLabel(range)})`, showCols,
     `SELECT property_name, unit, prospect_name, status, showing_date, assigned_user FROM showings WHERE ${within("showing_date", range)} ORDER BY showing_date DESC LIMIT ${LIM}`);
   dd.showingsCompleted = make("Completed Showings", showCols,
