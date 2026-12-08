@@ -210,6 +210,37 @@ export async function loadGuestCardRows(fetchInquiries, todayIso) {
   }
 }
 
+export function reportMoney(value) {
+  if (value == null || value === "") return 0;
+  const n = typeof value === "number" ? value : parseFloat(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+// Delinquency-report aging is a partition of amount receivable:
+//   0-30 = column 00_to30
+//   30+  = column 30_plus
+// The report has no `current` column. 60_plus and 90_plus are not part of
+// that partition and are not stored, so they cannot be charted as extra dollars.
+export function mapDelinquencyRow(r, synced_at) {
+  const row = r || {};
+  return {
+    property_name: row.property_name || row.property || "",
+    property_id: row.property_id ? String(row.property_id) : "",
+    unit: row.unit || "",
+    unit_id: row.unit_id ? String(row.unit_id) : "",
+    tenant_name: row.name || row.tenant || "",
+    tenant_id: row.tenant_id ? String(row.tenant_id) : "",
+    tenant_status: row.tenant_status || row.status || "",
+    amount_receivable: reportMoney(row.amount_receivable),
+    current_amount: reportMoney(row["00_to30"]),
+    thirty_plus: reportMoney(row["30_plus"]),
+    sixty_plus: 0,
+    ninety_plus: 0,
+    in_collections: row.in_collections ? parseFloat(row.in_collections) : 0,
+    synced_at,
+  };
+}
+
 export async function syncAll() {
   const start = Date.now();
   const errors = [];
@@ -294,23 +325,12 @@ export async function syncAll() {
 
   // ── 2. Delinquency ──────────────────────────────────────────────────────
   try {
+    // Default payload. 30_plus is already returned for this account. 0-30 is
+    // column 00_to30 on the same report; no `columns` filter is sent, because
+    // an unknown column name rejects the whole request.
     const rows = await appfolio.delinquency();
     clearTable("delinquency");
-    const mapped = rows.map((r, i) => ({
-      property_name: r.property_name || r.property || "",
-      property_id: r.property_id ? String(r.property_id) : "",
-      unit: r.unit || "", unit_id: r.unit_id ? String(r.unit_id) : "",
-      tenant_name: r.name || r.tenant || "",
-      tenant_id: r.tenant_id ? String(r.tenant_id) : "",
-      tenant_status: r.tenant_status || r.status || "",
-      amount_receivable: r.amount_receivable ? parseFloat(r.amount_receivable) : 0,
-      current_amount: r.current ? parseFloat(r.current) : 0,
-      thirty_plus: r["30_plus"] ? parseFloat(r["30_plus"]) : 0,
-      sixty_plus: r["60_plus"] ? parseFloat(r["60_plus"]) : 0,
-      ninety_plus: r["90_plus"] ? parseFloat(r["90_plus"]) : 0,
-      in_collections: r.in_collections ? parseFloat(r.in_collections) : 0,
-      synced_at,
-    }));
+    const mapped = rows.map((r) => mapDelinquencyRow(r, synced_at));
     const cols = ["property_name","property_id","unit","unit_id","tenant_name","tenant_id",
       "tenant_status","amount_receivable","current_amount","thirty_plus","sixty_plus",
       "ninety_plus","in_collections","synced_at"];
@@ -321,9 +341,10 @@ export async function syncAll() {
 
   // ── 2b. Per-charge receivables (rent vs utilities split) ────────────────
   // aged_receivables_detail has one row per unpaid charge with its GL account
-  // name, so delinquency can be split into Rent / Utilities / Other. "Owner
-  // Withdrawal" rows are non-tenant clearing entries the delinquency report
-  // excludes — skip them so the category totals reconcile with the total.
+  // name, so balances can be split into Rent / Utilities / Other. "Owner
+  // Withdrawal" rows are non-tenant clearing entries. This report nets
+  // credits, so its total is not the delinquency amount receivable and its
+  // day buckets are not the delinquency aging panel.
   try {
     const raw = await appfolio.agedReceivablesDetail();
     const rows = Array.isArray(raw) ? raw : (raw && raw.results) || [];

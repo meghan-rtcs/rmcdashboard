@@ -242,14 +242,42 @@ function buildLeasing(range) {
   };
 }
 
+// 0-30 is delinquency column 00_to30, stored in current_amount.
+// Rows synced before that column was mapped have current_amount 0; 0-30 is
+// then amount receivable minus 30+, which is the same partition.
+const DELINQUENCY_ZERO_TO_THIRTY =
+  "CASE WHEN current_amount != 0 THEN current_amount ELSE amount_receivable - thirty_plus END";
+
+export function buildDelinquencyAging() {
+  const row = one(
+    `SELECT SUM(amount_receivable) total,
+            SUM(thirty_plus) thirty,
+            SUM(${DELINQUENCY_ZERO_TO_THIRTY}) zero,
+            SUM(CASE WHEN amount_receivable > 0 THEN 1 ELSE 0 END) accounts
+     FROM delinquency`
+  );
+  const total = round(row.total, 2);
+  const thirtyPlus = round(row.thirty, 2);
+  const zeroToThirty = round(row.zero, 2);
+  const reconciles = Math.abs(zeroToThirty + thirtyPlus - total) < 0.02;
+  if (!reconciles) {
+    console.warn(
+      `[aggregator] delinquency aging does not sum to amount receivable: 0-30 ${zeroToThirty} + 30+ ${thirtyPlus} vs ${total}`
+    );
+  }
+  return {
+    total,
+    accounts: num(row.accounts),
+    zeroToThirty,
+    thirtyPlus,
+    reconciles,
+  };
+}
+
 async function buildFinancials() {
-  const delinquent = round(
-    one("SELECT SUM(amount_receivable) s FROM delinquency").s,
-    2
-  );
-  const delinquentCount = num(
-    one("SELECT COUNT(*) c FROM delinquency WHERE amount_receivable > 0").c
-  );
+  const aging = buildDelinquencyAging();
+  const delinquent = aging.total;
+  const delinquentCount = aging.accounts;
   const totalRent = num(
     one("SELECT SUM(current_rent) s FROM units WHERE current_rent > 0").s
   );
@@ -257,15 +285,10 @@ async function buildFinancials() {
     ? round((delinquent / totalRent) * 100)
     : 0;
 
-  const aging = one(
-    "SELECT SUM(current_amount) current, SUM(thirty_plus) thirty, SUM(sixty_plus) sixty, SUM(ninety_plus) ninety FROM delinquency"
-  );
-
-  // Delinquency split by charge type (rent vs utilities vs other), from the
-  // per-charge aged_receivables_detail rows categorized at sync time.
-  // Amounts are NET over all rows (credits included) so the tiles reconcile
-  // exactly with the total delinquency figure; counts only tally accounts
-  // with a positive balance in the category (i.e. accounts that actually owe).
+  // Charge-type tiles come from aged_receivables_detail, which nets credits.
+  // That report's total is not the delinquency amount receivable, so it is
+  // not used for the 0-30 / 30+ aging buckets above. Counts only tally
+  // accounts with a positive balance in the category.
   const delinquencyByCharge = many(
     `SELECT charge_category category,
             COUNT(DISTINCT CASE WHEN amount_receivable > 0
@@ -313,10 +336,8 @@ async function buildFinancials() {
     delinquencyRate,
     delinquencyByCharge,
     aging: {
-      current: round(aging.current, 2),
-      thirtyPlus: round(aging.thirty, 2),
-      sixtyPlus: round(aging.sixty, 2),
-      ninetyPlus: round(aging.ninety, 2),
+      zeroToThirty: aging.zeroToThirty,
+      thirtyPlus: aging.thirtyPlus,
     },
     avgRentPerDoor,
     grossIncome,
@@ -821,12 +842,12 @@ function drillRegistry(range, propertyGroupScope = "configured") {
     { key: "property_name", label: "Property" },
     { key: "unit", label: "Unit" },
     { key: "tenant_name", label: "Tenant" },
-    { key: "amount_receivable", label: "Total Due", money: true },
-    { key: "current_amount", label: "Current", money: true },
-    { key: "thirty_plus", label: "30+", money: true },
-    { key: "sixty_plus", label: "60+", money: true },
-    { key: "ninety_plus", label: "90+", money: true },
+    { key: "amount_receivable", label: "Total Due", money: true, cents: true },
+    { key: "zero_to_thirty", label: "0-30", money: true, cents: true },
+    { key: "thirty_plus", label: "30+", money: true, cents: true },
   ];
+  const delSelect =
+    `property_name, unit, tenant_name, amount_receivable, ${DELINQUENCY_ZERO_TO_THIRTY} AS zero_to_thirty, thirty_plus`;
   const vacCols = [
     { key: "property_name", label: "Property" },
     { key: "unit", label: "Unit" },
@@ -927,15 +948,11 @@ function drillRegistry(range, propertyGroupScope = "configured") {
 
   // Financials
   dd.delinquency = make("Delinquent Accounts", delCols,
-    `SELECT property_name, unit, tenant_name, amount_receivable, current_amount, thirty_plus, sixty_plus, ninety_plus FROM delinquency WHERE amount_receivable > 0 ORDER BY amount_receivable DESC LIMIT ${LIM}`);
-  dd.delinquencyCurrent = make("Current Balances", delCols,
-    `SELECT property_name, unit, tenant_name, amount_receivable, current_amount, thirty_plus, sixty_plus, ninety_plus FROM delinquency WHERE current_amount > 0 ORDER BY current_amount DESC LIMIT ${LIM}`);
-  dd.delinquency30 = make("30+ Days Past Due", delCols,
-    `SELECT property_name, unit, tenant_name, amount_receivable, current_amount, thirty_plus, sixty_plus, ninety_plus FROM delinquency WHERE thirty_plus > 0 ORDER BY thirty_plus DESC LIMIT ${LIM}`);
-  dd.delinquency60 = make("60+ Days Past Due", delCols,
-    `SELECT property_name, unit, tenant_name, amount_receivable, current_amount, thirty_plus, sixty_plus, ninety_plus FROM delinquency WHERE sixty_plus > 0 ORDER BY sixty_plus DESC LIMIT ${LIM}`);
-  dd.delinquency90 = make("90+ Days Past Due", delCols,
-    `SELECT property_name, unit, tenant_name, amount_receivable, current_amount, thirty_plus, sixty_plus, ninety_plus FROM delinquency WHERE ninety_plus > 0 ORDER BY ninety_plus DESC LIMIT ${LIM}`);
+    `SELECT ${delSelect} FROM delinquency WHERE amount_receivable > 0 ORDER BY amount_receivable DESC LIMIT ${LIM}`);
+  dd.delinquencyCurrent = make("0-30", delCols,
+    `SELECT ${delSelect} FROM delinquency WHERE (${DELINQUENCY_ZERO_TO_THIRTY}) > 0 ORDER BY zero_to_thirty DESC LIMIT ${LIM}`);
+  dd.delinquency30 = make("30+", delCols,
+    `SELECT ${delSelect} FROM delinquency WHERE thirty_plus > 0 ORDER BY thirty_plus DESC LIMIT ${LIM}`);
   // One drilldown per charge category (rent vs utilities vs other), showing
   // the individual unpaid charges behind each tile.
   const rcCols = [

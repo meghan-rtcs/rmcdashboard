@@ -416,18 +416,18 @@
       );
     }
 
-    function HBars({ rows, color = C.gold, valueFmt = (v) => v, height = 14 }) {
+    function HBars({ rows, color = C.gold, valueFmt = (v) => v, height = 14, labelWidth = 108, valueWidth = 72 }) {
       if (!rows || !rows.length) return <Empty />;
       const max = Math.max(...rows.map((r) => r.value), 1);
       return (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {rows.map((r, i) => (
             <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11.5 }}>
-              <div style={{ width: 108, color: C.black, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.label}>{r.label}</div>
-              <div style={{ flex: 1, background: C.bg, borderRadius: 3, height, overflow: "hidden" }}>
+              <div style={{ width: labelWidth, flex: "0 0 auto", color: C.black, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.label}>{r.label}</div>
+              <div style={{ flex: "1 1 48px", minWidth: 36, background: C.bg, borderRadius: 3, height, overflow: "hidden" }}>
                 <div style={{ width: (r.value / max) * 100 + "%", height: "100%", background: r.color || color, borderRadius: 3, transition: "width .25s ease" }} />
               </div>
-              <div style={{ width: 64, textAlign: "right", color: C.muted, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{valueFmt(r.value)}</div>
+              <div style={{ width: valueWidth, flex: "0 0 auto", textAlign: "right", color: C.muted, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{valueFmt(r.value)}</div>
             </div>
           ))}
         </div>
@@ -519,10 +519,8 @@
       const occSpark = (ch.occupancyTrend || []).map((r) => r.rate).filter((v) => v > 0);
       const delSpark = (ch.delinquencyTrend || []).map((r) => r.total).filter((v) => v > 0);
       const aging = [
-        { label: "Current", value: f.aging.current, color: C.green },
-        { label: "30+ days", value: f.aging.thirtyPlus, color: C.amber },
-        { label: "60+ days", value: f.aging.sixtyPlus, color: C.darkGold },
-        { label: "90+ days", value: f.aging.ninetyPlus, color: C.red },
+        { label: "0-30", value: f.aging.zeroToThirty, color: C.green },
+        { label: "30+", value: f.aging.thirtyPlus, color: C.amber },
       ];
       const funnelSteps = (m.funnel && m.funnel.stages) || [];
       const sources = (m.inquiriesBySource || []).slice(0, 6).map((r) => ({ label: r.source, value: r.count }));
@@ -547,7 +545,7 @@
           <SectionHeader title="Delinquency" subtitle="Outstanding balances & aging" />
           <div style={gridCols(3)}>
             <ChartCard span={2} title="Delinquency aging" subtitle={fmt.money(f.delinquent) + " across " + f.delinquentCount + " accounts"} drill="delinquency">
-              <HBars rows={aging} valueFmt={fmt.money} height={13} />
+              <HBars rows={aging} valueFmt={fmt.money} height={13} labelWidth={44} valueWidth={72} />
             </ChartCard>
             <div>
               <KpiCard big live label="Delinquency Rate" value={fmt.pct(f.delinquencyRate)} tone={f.delinquencyRate <= 3 ? "good" : "bad"} sub="of monthly scheduled rent" drill="delinquency" />
@@ -971,10 +969,8 @@
       const revData = (ch.monthlyRevenue || []).map((r) => ({ label: fmt.monthShort(r.month), gross: r.gross, net: r.net, expense: r.expense }));
       const delData = (ch.delinquencyTrend || []).map((r) => ({ label: fmt.monthShort(r.month), total: r.total }));
       const aging = [
-        { label: "Current", value: f.aging.current, color: C.green },
-        { label: "30+ days", value: f.aging.thirtyPlus, color: C.amber },
-        { label: "60+ days", value: f.aging.sixtyPlus, color: C.darkGold },
-        { label: "90+ days", value: f.aging.ninetyPlus, color: C.red },
+        { label: "0-30", value: f.aging.zeroToThirty, color: C.green },
+        { label: "30+", value: f.aging.thirtyPlus, color: C.amber },
       ];
       return (
         <div>
@@ -1004,8 +1000,8 @@
             <ChartCard title="Delinquency total — 12 months" subtitle="Outstanding balance by month" drill="delinquency">
               <LineChart data={delData} height={160} yFmt={fmt.moneyAxis} series={[{ key: "total", name: "Delinquent", color: C.red, width: 2.4 }]} />
             </ChartCard>
-            <ChartCard title="Delinquency aging" subtitle={fmt.money(f.delinquent) + " outstanding"} drill="delinquency">
-              <HBars rows={aging} valueFmt={fmt.money2} height={14} />
+            <ChartCard title="Delinquency aging" subtitle={fmt.money2(f.delinquent) + " outstanding"} drill="delinquency">
+              <HBars rows={aging} valueFmt={fmt.money2} height={14} labelWidth={44} valueWidth={88} />
             </ChartCard>
           </div>
           {(f.delinquencyByCharge || []).length > 0 ? (
