@@ -1,4 +1,5 @@
 import express from "express";
+import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
@@ -11,6 +12,7 @@ import {
   validOwnerSession,
   verifyOwnerPassword,
 } from "./lib/owner-auth.js";
+import { authenticateStaff, isStaffSession, staffLoginEnabled } from "./lib/rtcsStaff.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -18,12 +20,21 @@ const PORT = process.env.PORT || 5000;
 const HOST = "0.0.0.0";
 
 // ── Dashboard and owner session protection ─────────────────────────────────
-// The established dashboard/CEO password continues to gate the normal
-// dashboard. Owner access is a separate, persisted credential managed below.
+// The established dashboard password continues to gate the normal dashboard.
+// Owner access is a separate, persisted credential managed below.
+//
+// Optional staff sign-in (server/lib/rtcsStaff.js): username "rtcs" plus
+// RTCS_STAFF_PASSWORD. Unset or empty disables it and leaves this gate as it
+// was. There is no separate session-salt env var; the staff token is derived
+// from the existing session marker below. The dashboard cookie formula is
+// unchanged, and the staff cookie uses the same name with a different token,
+// so current sessions stay signed in. A staff session also skips the CEO
+// View, Team Performance, and owner-gated locks without writing the owner cookie.
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || "";
+export const SESSION_SALT = "rmc-dashboard-session-v1";
 const SESSION_TOKEN = crypto
   .createHmac("sha256", DASHBOARD_PASSWORD || "unconfigured")
-  .update("rmc-dashboard-session-v1")
+  .update(SESSION_SALT)
   .digest("hex");
 const SESSION_COOKIE = "rmc_auth";
 const SESSION_MAX_AGE = 30 * 24 * 60 * 60; // 30 days
@@ -75,11 +86,21 @@ function requireSameOrigin(req, res, next) {
   if (!sameOrigin(req)) return res.status(403).json({ error: "Same-origin request required" });
   next();
 }
+function isStaffRequest(req) {
+  return isStaffSession(getCookie(req, SESSION_COOKIE), SESSION_SALT);
+}
+
 function requireOwner(req, res, next) {
+  // Staff is already unlocked. Do not issue an owner cookie for that session.
+  if (isStaffRequest(req)) return next();
   if (!validOwnerSession(getCookie(req, OWNER_COOKIE))) {
     return res.status(403).json({ error: "Owner sign-in required" });
   }
   next();
+}
+
+function setSessionCookie(res, token) {
+  res.set("Set-Cookie", `${SESSION_COOKIE}=${token}; Max-Age=${SESSION_MAX_AGE}${COOKIE_ATTRS}`);
 }
 
 app.use(express.json());
@@ -89,10 +110,24 @@ app.post("/api/login", (req, res) => {
     return res.status(500).json({ error: "DASHBOARD_PASSWORD is not configured on the server." });
   }
   const password = String((req.body && req.body.password) || "");
+  const username = req.body && req.body.username;
+  // Staff username is checked only when RTCS_STAFF_PASSWORD is set. Otherwise
+  // the username is ignored and the password check below is the whole login.
+  const staff = authenticateStaff(username, password, SESSION_SALT, req.ip || req.socket.remoteAddress || "unknown");
+  if (staff.status === "limited") {
+    return res.status(429).json({ error: "Too many attempts. Try again later." });
+  }
+  if (staff.status === "ok") {
+    setSessionCookie(res, staff.token);
+    return res.json({ ok: true });
+  }
+  if (staff.status === "reject") {
+    return res.status(401).json({ error: "Incorrect password" });
+  }
   if (!safeEqual(password, DASHBOARD_PASSWORD)) {
     return res.status(401).json({ error: "Incorrect password" });
   }
-  res.set("Set-Cookie", `${SESSION_COOKIE}=${SESSION_TOKEN}; Max-Age=${SESSION_MAX_AGE}${COOKIE_ATTRS}`);
+  setSessionCookie(res, SESSION_TOKEN);
   res.json({ ok: true });
 });
 
@@ -142,7 +177,9 @@ app.use((req, res, next) => {
   }
   if (PUBLIC_PATHS.has(req.path)) return next();
   const token = getCookie(req, SESSION_COOKIE);
-  if (token && safeEqual(token, SESSION_TOKEN)) return next();
+  // Staff token is checked first so a staff session is never mistaken for
+  // the dashboard session. The dashboard token formula above is unchanged.
+  if (token && (isStaffSession(token, SESSION_SALT) || safeEqual(token, SESSION_TOKEN))) return next();
   if (req.path.startsWith("/api/")) {
     return res.status(401).json({ error: "Authentication required" });
   }
@@ -152,6 +189,8 @@ app.use((req, res, next) => {
 // CEO View unlock: verified server-side against CEO_PASSWORD (behind the
 // dashboard session gate, rate-limited like owner login).
 app.post("/api/ceo/unlock", requireSameOrigin, (req, res) => {
+  // A staff session is already unlocked. Do not prompt and do not set a cookie.
+  if (isStaffRequest(req)) return res.json({ ok: true });
   const attempt = ownerAttemptAllowed(req, res);
   if (!attempt) return;
   if (!validCeoViewPassword((req.body && req.body.password) || "")) {
@@ -168,7 +207,47 @@ app.post("/api/logout", (req, res) => {
   res.json({ ok: true });
 });
 
-app.use(express.static(path.join(__dirname, "..", "public")));
+const PUBLIC_DIR = path.join(__dirname, "..", "public");
+
+function withStaffUsernameField(html) {
+  const passwordInput = '<input type="password" id="pw" placeholder="Password" autocomplete="current-password" autofocus />';
+  const usernameInput = '<input type="text" id="u" name="username" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" />\n    ' + passwordInput;
+  let out = html.replace(passwordInput, usernameInput);
+  out = out.replace(/input\[type="password"\](?!:focus)/g, 'input[type="password"], input[type="text"]');
+  out = out.replace(/input\[type="password"\]:focus/g, 'input[type="password"]:focus, input[type="text"]:focus');
+  out = out.replace(
+    "body: JSON.stringify({ password: pw.value }),",
+    'body: JSON.stringify({ username: document.getElementById("u").value, password: pw.value }),'
+  );
+  out = out.replace(
+    'msg.textContent = res.status === 401 ? "Incorrect password" : "Something went wrong — try again";',
+    'msg.textContent = res.status === 429 ? "Too many attempts. Try again later." : res.status === 401 ? "Incorrect password" : "Something went wrong — try again";'
+  );
+  return out;
+}
+
+function sendLogin(_req, res) {
+  const html = fs.readFileSync(path.join(PUBLIC_DIR, "login.html"), "utf8");
+  // Username field only when staff login is enabled. Otherwise the file is
+  // sent unchanged, so the page looks and works as it does today.
+  res.status(200).type("html").send(staffLoginEnabled() ? withStaffUsernameField(html) : html);
+}
+
+function sendIndex(req, res) {
+  let html = fs.readFileSync(path.join(PUBLIC_DIR, "index.html"), "utf8");
+  // staff flag is the only addition, and only for a staff session. The page
+  // skips CEO View, Team Performance, and owner prompts when it is set.
+  if (isStaffRequest(req)) {
+    html = html.replace("<body>", "<body>\n  <script>window.__STAFF__=true;</script>");
+  }
+  res.status(200).type("html").send(html);
+}
+
+app.get("/login.html", sendLogin);
+app.get("/", sendIndex);
+app.get("/index.html", sendIndex);
+
+app.use(express.static(PUBLIC_DIR));
 
 // ── Initialize DB ─────────────────────────────────────────────────────────
 getDb();
@@ -745,7 +824,9 @@ async function applyOwnerPassword() {
   else if (r.changed) console.log("[auth] Owner password updated from OWNER_PASSWORD; owner sessions reset.");
 }
 
-if (process.env.RMC_TEST_MODE !== "1") {
+// Production always listens. Skip the bind only for the test runner
+// (RMC_TEST_MODE, NODE_ENV=test, or DASHBOARD_NO_LISTEN=1).
+if (process.env.RMC_TEST_MODE !== "1" && process.env.NODE_ENV !== "test" && process.env.DASHBOARD_NO_LISTEN !== "1") {
   await applyOwnerPassword();
   setTimeout(scheduledSync, 5000);
   setInterval(scheduledSync, 2 * 60 * 60 * 1000);

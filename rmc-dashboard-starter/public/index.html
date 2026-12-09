@@ -927,9 +927,11 @@
       );
     }
 
-    // CEO gate: password is verified server-side (/api/ceo/unlock). Owner-only features below
-    // use a separate server-verified owner session.
-    let restrictedUnlocked = false;
+    // CEO gate: password is verified server-side (/api/ceo/unlock). A staff
+    // session is already unlocked. window.__STAFF__ is set by the server only
+    // for that session. Owner-only features use a separate owner session;
+    // staff skips that prompt as well.
+    let restrictedUnlocked = window.__STAFF__ === true;
     function PasswordGate({ label, children }) {
       const [authed, setAuthed] = useState(restrictedUnlocked);
       const [pw, setPw] = useState("");
@@ -1578,7 +1580,7 @@
       const checkOwnerSession = () => {
         fetch("/api/owner/session")
           .then((r) => r.ok ? r.json() : { owner: false })
-          .then((j) => setOwnerAuthorized(j.owner === true))
+          .then((j) => setOwnerAuthorized(j.owner === true || window.__STAFF__ === true))
           .catch(() => setOwnerAuthorized(false));
       };
       useEffect(() => {
