@@ -5,18 +5,18 @@ You are building a KPI dashboard for Real Management Company (RMC). The backend 
 1. `server/lib/aggregator.js` — queries SQLite + live AppFolio API calls → returns dashboard JSON
 2. `public/index.html` — single HTML file that loads React via CDN and renders the entire dashboard
 
-## CRITICAL: The design MUST match the Limehouse dashboard exactly
+## CRITICAL: The design MUST match the reference dashboard exactly
 
-This dashboard is a re-skin of an existing Limehouse PM dashboard. The EXACT same layout, spacing, component patterns, chart types, and interaction model must be replicated. The ONLY changes are:
-- **Branding**: RMC colors instead of Limehouse green
+This dashboard is a re-skin of an existing reference PM dashboard. The EXACT same layout, spacing, component patterns, chart types, and interaction model must be replicated. The ONLY changes are:
+- **Branding**: RMC colors instead of reference green
 - **Data source**: AppFolio instead of Buildium/RentEngine
 - **No LeadSimple tab**: replaced with a "Leasing & Marketing" tab
 - **Source pills**: show "AF" (AppFolio) instead of "BD"/"RE"
 
-## RMC Color Palette (replacing Limehouse green #3d8c1f)
+## RMC Color Palette (replacing reference green #3d8c1f)
 
 ```
-Primary accent:     #D4881A  (warm gold — used where Limehouse used #3d8c1f)
+Primary accent:     #D4881A  (warm gold — used where reference used #3d8c1f)
 Primary hover:      #B8750F  (darker gold)
 Primary light bg:   #FDF4E6  (warm cream — replaces #e8f0e0)
 Primary light pill:  rgba(212,136,26,0.10)  (gold tint — replaces rgba(61,140,31,0.10))
@@ -38,14 +38,14 @@ Amber accent:       #d68910  (keep as-is for warnings)
 Green (good):       #2D8C3E  (for positive deltas only)
 ```
 
-## Font: Outfit (same as Limehouse)
+## Font: Outfit (same as reference)
 ```html
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 ```
 
 ## ARCHITECTURE: Multi-file frontend loaded by HTML
 
-The frontend has this structure (same as Limehouse):
+The frontend has this structure (same as reference):
 
 ### `public/index.html` (entry point, ~85 lines)
 Loads React 18 + Babel from CDN, fetches `/api/dashboard`, stores result on window, then loads component scripts in order via `<script type="text/babel" src="...">` tags:
@@ -56,7 +56,7 @@ Loads React 18 + Babel from CDN, fetches `/api/dashboard`, stores result on wind
 ```
 
 ### `public/components/shared.jsx` (~580 lines)
-This is the COMPLETE component library. Port the ENTIRE Limehouse shared.jsx but with RMC colors:
+This is the COMPLETE component library. Port the ENTIRE reference shared.jsx but with RMC colors:
 - `fmt` — number/money/percent/delta formatters
 - `Sparkline` — inline SVG sparkline (used in every KPI tile)
 - `DeltaPill` — green/red YoY delta badge
@@ -79,7 +79,7 @@ const map = {
 ```
 
 ### `public/components/dashboard.jsx` (~1000 lines)
-The main dashboard. Key patterns to replicate EXACTLY from Limehouse:
+The main dashboard. Key patterns to replicate EXACTLY from reference:
 
 **KPI Tile Component:**
 ```jsx
@@ -102,7 +102,7 @@ function ChartCard({ title, subtitle, legend, children, mobile, onClick }) {
 }
 ```
 
-**Main Dashboard Tab Layout (matches Limehouse EXACTLY):**
+**Main Dashboard Tab Layout (matches reference EXACTLY):**
 ```
 Header (sticky, 58px height, logo + sync status + date selector + sync button)
 Tab bar (Dashboard | Leasing & Marketing | CEO View)
@@ -143,7 +143,7 @@ Content area (max-width: 1480px, centered):
   - Renewal performance detail
 
 **Drill-down Modal:**
-Every KPI tile is clickable. On click, shows Modal with DrillTable showing the raw records behind that metric. The drill data comes from `window.RMC_DRILLDOWNS[drillKey]` — same pattern as Limehouse.
+Every KPI tile is clickable. On click, shows Modal with DrillTable showing the raw records behind that metric. The drill data comes from `window.RMC_DRILLDOWNS[drillKey]` — same pattern as reference.
 
 ## AGGREGATOR (`server/lib/aggregator.js`)
 

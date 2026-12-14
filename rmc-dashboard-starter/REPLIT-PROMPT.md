@@ -60,7 +60,7 @@ The return shape should be:
 }
 ```
 
-For charts, use the `income_statement_12_month` endpoint via live API call in the aggregator (import appfolio from "./appfolio.js"), or use the income_rows table if pre-synced. The aggregator can mix SQLite queries with live API calls where needed (same pattern as Limehouse's aggregator).
+For charts, use the `income_statement_12_month` endpoint via live API call in the aggregator (import appfolio from "./appfolio.js"), or use the income_rows table if pre-synced. The aggregator can mix SQLite queries with live API calls where needed.
 
 Each metric should use the `buildKpi(value, prevYear, opts)` pattern:
 ```js
@@ -107,7 +107,7 @@ Single-file React app (React 18 from CDN, no build step). This is a single HTML 
 **Header:** Company name "Real Management Company" with tagline "See what's possible.℠" in the gold color. No logo image needed — just styled text.
 
 **Layout — 3 tabs:**
-1. **Dashboard** (default) — Main metrics grid similar to Limehouse:
+1. **Dashboard** (default) — Main metrics grid:
    - Top summary bar: Occupancy Rate, Total Units, Delinquency Rate, Avg Rent/Door
    - Occupancy section: occupied/vacant counts, avg days vacant, units on market
    - Leasing section: renewal rate, MTM vs fixed, apps submitted, move-ins
@@ -155,7 +155,7 @@ import fs from "fs";
 
 ## What NOT to include:
 - No LeadSimple integration (RMC doesn't use it)
-- No Team Performance / bonus calculator tab (that was Limehouse-specific)
+- No Team Performance / bonus calculator tab
 - No RentEngine references (AppFolio replaces it entirely)
 - No Buildium references
 

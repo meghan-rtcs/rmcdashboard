@@ -17,6 +17,30 @@ export function recordOccupancyMonth(observedAt) {
   })();
 }
 
+export function recordDelinquencyMonth(observedAt, total) {
+  const amount = Number(total);
+  if (!Number.isFinite(amount)) return;
+  const db = getDb();
+  const month = String(observedAt).slice(0, 7);
+  const value = Math.round(amount * 100) / 100;
+  db.transaction(() => {
+    db.prepare("DELETE FROM monthly_snapshots WHERE metric = 'delinquency_total' AND month = ?").run(month);
+    db.prepare("INSERT INTO monthly_snapshots (month, metric, value, created_at) VALUES (?, 'delinquency_total', ?, ?)")
+      .run(month, value, observedAt);
+  })();
+}
+
+export function delinquencyHistory(months) {
+  const rows = getDb().prepare(`SELECT month, value FROM monthly_snapshots
+    WHERE metric = 'delinquency_total' AND value IS NOT NULL
+    ORDER BY created_at, id`).all();
+  const values = new Map(rows.filter((row) => Number.isFinite(row.value)).map((row) => [row.month, row.value]));
+  return months.map((month) => ({
+    month,
+    total: values.has(month) ? values.get(month) : null,
+  }));
+}
+
 export function occupancyHistory(months) {
   const rows = getDb().prepare(`SELECT month, value FROM monthly_snapshots
     WHERE metric = 'occupancy_rate' AND value IS NOT NULL

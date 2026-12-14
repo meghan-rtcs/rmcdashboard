@@ -214,17 +214,34 @@
     // ── Charts (inline SVG, no deps) ──────────────────────────────────────────
     function Sparkline({ data, color = C.gold, width = 62, height = 22, fill = true }) {
       if (!data || data.length < 2) return null;
-      const min = Math.min(...data), max = Math.max(...data);
+      const finite = data.map((v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v)));
+      const nums = finite.filter((v) => v != null);
+      if (nums.length < 2 && nums.length === finite.length) return null;
+      if (!nums.length) return null;
+      const min = Math.min(...nums), max = Math.max(...nums);
       const range = max - min || 1;
-      const xStep = width / (data.length - 1);
-      const pts = data.map((v, i) => [i * xStep, height - ((v - min) / range) * (height - 4) - 2]);
-      const path = pts.map((p, i) => (i === 0 ? "M" : "L") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
-      const area = path + " L" + width + "," + height + " L0," + height + " Z";
+      const xStep = width / (finite.length - 1);
+      const pts = finite.map((v, i) => (v == null ? null : [i * xStep, height - ((v - min) / range) * (height - 4) - 2]));
+      const segments = [];
+      let run = [];
+      for (const point of pts) {
+        if (!point) {
+          if (run.length) segments.push(run);
+          run = [];
+        } else run.push(point);
+      }
+      if (run.length) segments.push(run);
+      const pathOf = (seg) => seg.map((p, i) => (i === 0 ? "M" : "L") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+      const last = pts.filter(Boolean).at(-1);
       return (
         <svg width={width} height={height} style={{ display: "block", overflow: "visible", flexShrink: 0 }}>
-          {fill && <path d={area} fill={color} fillOpacity="0.12" />}
-          <path d={path} fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          <circle cx={pts[pts.length - 1][0]} cy={pts[pts.length - 1][1]} r="2.2" fill={color} />
+          {fill && segments.filter((seg) => seg.length > 1).map((seg, i) => (
+            <path key={"a" + i} d={pathOf(seg) + " L" + seg[seg.length - 1][0].toFixed(1) + "," + height + " L" + seg[0][0].toFixed(1) + "," + height + " Z"} fill={color} fillOpacity="0.12" />
+          ))}
+          {segments.filter((seg) => seg.length > 1).map((seg, i) => (
+            <path key={"l" + i} d={pathOf(seg)} fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          ))}
+          {last ? <circle cx={last[0]} cy={last[1]} r="2.2" fill={color} /> : null}
         </svg>
       );
     }
@@ -517,7 +534,7 @@
       const o = d.occupancy, l = d.leasing, f = d.financials, m = d.marketing, w = d.maintenance, ch = d.charts;
       const occData = (ch.occupancyTrend || []).map((r) => ({ label: fmt.monthShort(r.month), rate: r.rate }));
       const occSpark = (ch.occupancyTrend || []).map((r) => r.rate).filter((v) => v > 0);
-      const delSpark = (ch.delinquencyTrend || []).map((r) => r.total).filter((v) => v > 0);
+      const delSpark = (ch.delinquencyTrend || []).map((r) => (r.total == null ? null : r.total));
       const aging = [
         { label: "0-30", value: f.aging.zeroToThirty, color: C.green },
         { label: "30+", value: f.aging.thirtyPlus, color: C.amber },
@@ -902,13 +919,13 @@
             <KpiCard live label="Policies Tracked" value={fmt.num(ins.tenants.tracked)} drill="tenantInsAll" />
           </div>
 
-          <SectionHeader title="Insurance Compliance — Vendors" subtitle="Liability insurance from the AppFolio vendor directory (do-not-use and policies expiring more than 10 years out are excluded)" />
+          <SectionHeader title="Insurance Compliance — Vendors" subtitle="Liability insurance from the AppFolio vendor directory" />
           <div style={gridAuto(200)}>
             <KpiCard live label="Expired Liability" value={fmt.num(ins.vendors.expired)} tone={ins.vendors.expired ? "bad" : "good"} drill="vendorInsExpired" />
             <KpiCard live label="Expiring ≤ 60 Days" value={fmt.num(ins.vendors.expiring)} tone={ins.vendors.expiring ? "warn" : "good"} drill="vendorInsExpiring" />
             <KpiCard live label="No Policy on File" value={fmt.num(ins.vendors.missing)} tone={ins.vendors.missing ? "warn" : "good"} drill="vendorInsMissing" />
             <KpiCard live label="Policies Tracked" value={fmt.num(ins.vendors.tracked)} drill="vendorInsAll" />
-            <KpiCard live label="Exempt (>10 years)" value={fmt.num(ins.vendors.exempt)} tone="info" drill="vendorInsExempt" />
+            <KpiCard live label="Exempt" value={fmt.num(ins.vendors.exempt)} tone="info" drill="vendorInsExempt" />
           </div>
 
           <SectionHeader title="Insurance Compliance — Properties / Owners" subtitle="Complete owner insurance inventory from the AppFolio Owner Insurance report · current-state data (not affected by Activity period)" />
@@ -969,7 +986,7 @@
       const f = d.financials, o = d.occupancy, l = d.leasing, ch = d.charts;
 
       const revData = (ch.monthlyRevenue || []).map((r) => ({ label: fmt.monthShort(r.month), gross: r.gross, net: r.net, expense: r.expense }));
-      const delData = (ch.delinquencyTrend || []).map((r) => ({ label: fmt.monthShort(r.month), total: r.total }));
+      const delData = (ch.delinquencyTrend || []).map((r) => ({ label: fmt.monthShort(r.month), total: r.total == null ? null : r.total }));
       const aging = [
         { label: "0-30", value: f.aging.zeroToThirty, color: C.green },
         { label: "30+", value: f.aging.thirtyPlus, color: C.amber },
@@ -1246,7 +1263,9 @@
                   <label style={{ fontSize: 11, color: C.muted }}>Current statuses <input style={{...inp,width:200}} value={(cfg.settings.delinquency_current_statuses || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,delinquency_current_statuses:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
                   <label style={{ fontSize: 11, color: C.muted }}><input type="checkbox" checked={cfg.settings.exclude_evict_from_rent !== false} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,exclude_evict_from_rent:e.target.checked}}))} /> Exclude Evict</label>
                   <label style={{ fontSize: 11, color: C.muted }}>Commercial type <input style={{...inp,width:120}} value={cfg.settings.commercial_tenant_type || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,commercial_tenant_type:e.target.value}}))} /></label>
-                  <label style={{ fontSize: 11, color: C.muted }}>Inspection name <input style={{...inp,width:150}} value={cfg.settings.inspection_name_contains || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_name_contains:e.target.value}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Inspection keywords <input style={{...inp,width:280}} value={cfg.settings.inspection_name_contains || ""} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_name_contains:e.target.value}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}>Exclude names <input style={{...inp,width:220}} value={Array.isArray(cfg.settings.inspection_exclude_names) ? cfg.settings.inspection_exclude_names.join(", ") : (cfg.settings.inspection_exclude_names || "")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_exclude_names:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
+                  <label style={{ fontSize: 11, color: C.muted }}><input type="checkbox" checked={cfg.settings.inspection_count_property_level !== false} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_count_property_level:e.target.checked}}))} /> Property-level</label>
                   <label style={{ fontSize: 11, color: C.muted }}>Completed statuses <input style={{...inp,width:180}} value={(cfg.settings.inspection_completed_statuses || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_completed_statuses:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
                   <label style={{ fontSize: 11, color: C.muted }}>Open statuses <input style={{...inp,width:180}} value={(cfg.settings.inspection_excluded_statuses || []).join(", ")} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_excluded_statuses:e.target.value.split(",").map(x => x.trim()).filter(Boolean)}}))} /></label>
                   <label style={{ fontSize: 11, color: C.muted }}><input type="checkbox" checked={cfg.settings.inspection_include_non_revenue !== false} onChange={(e) => setCfg(c => ({...c,settings:{...c.settings,inspection_include_non_revenue:e.target.checked}}))} /> Include non-revenue units</label>

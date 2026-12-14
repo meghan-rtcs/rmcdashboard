@@ -107,6 +107,7 @@ function migrate() {
       inspection_name TEXT,
       property_name TEXT, property_id TEXT,
       unit TEXT, unit_id TEXT,
+      template_name TEXT, template_id TEXT,
       status TEXT,
       inspected_on TEXT, marked_done_on TEXT, marked_done_by TEXT,
       created_on TEXT,
@@ -487,6 +488,8 @@ function migrate() {
   addCol("guest_cards", "last_activity_date", "TEXT");
   addCol("guest_cards", "guest_card_id", "TEXT");
   addCol("guest_cards", "inquiry_id", "TEXT");
+  addCol("inspections", "template_name", "TEXT");
+  addCol("inspections", "template_id", "TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS idx_guest_cards_guest ON guest_cards(guest_card_id)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_guest_cards_received ON guest_cards(received_date)");
 }

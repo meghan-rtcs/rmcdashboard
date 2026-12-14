@@ -6,9 +6,9 @@
 import { query, queryOne, run } from "./db.js";
 import { DEFAULT_TEAM_SETTINGS, REQUIRED_KPI_DEFAULTS } from "./team-settings.js";
 import {
-  assigneeMatches, average, completionStat, countableVacancyDays, formatMoney, inspectionCredit,
-  inspectionIsCompleted, insuranceBucket, insuranceRate, isoDate, labelsMatch, statusListed,
-  summarizeRentCharges, vacancyGap, vendorInsuranceSummary, workOrderDays,
+  assigneeMatches, average, completionStat, countableVacancyDays, formatMoney, inspectionCountsAsBuilding,
+  inspectionCredit, inspectionIsCompleted, insuranceBucket, insuranceRate, isoDate, isCommercialTenant,
+  labelsMatch, statusListed, summarizeRentCharges, vacancyGap, vendorInsuranceSummary, workOrderDays,
 } from "./team-metrics.js";
 
 const num = (v) => (v == null || isNaN(v) ? 0 : Number(v));
@@ -52,6 +52,51 @@ export function quarterBounds(q) {
 export function normalizeQuarter(q) {
   return quarterBounds(q) ? q : currentQuarter();
 }
+// Catch-up locks only a quarter whose last day is on or after this date.
+// Earlier quarters stay unlocked so today's balances are not frozen as theirs.
+export const QUARTER_CATCHUP_FIRST_END = "2026-12-31";
+
+export function quarterLastDay(quarter) {
+  const bounds = quarterBounds(quarter);
+  if (!bounds) return "";
+  const end = new Date(bounds[1] + "T00:00:00Z");
+  end.setUTCDate(end.getUTCDate() - 1);
+  return end.toISOString().slice(0, 10);
+}
+
+export function mostRecentEndedQuarter(asOf = new Date()) {
+  const today = asOf.toISOString().slice(0, 10);
+  let year = asOf.getUTCFullYear();
+  let quarter = Math.floor(asOf.getUTCMonth() / 3) + 1;
+  quarter -= 1;
+  if (quarter === 0) {
+    quarter = 4;
+    year -= 1;
+  }
+  const key = year + "-Q" + quarter;
+  const bounds = quarterBounds(key);
+  if (!bounds || today < bounds[1]) return "";
+  return key;
+}
+
+export function catchUpEndedQuarter(asOf = new Date()) {
+  const quarter = mostRecentEndedQuarter(asOf);
+  if (!quarter) return { locked: false, reason: "none" };
+  const lastDay = quarterLastDay(quarter);
+  if (!lastDay || lastDay < QUARTER_CATCHUP_FIRST_END) {
+    return { locked: false, quarter, reason: "before-cutoff" };
+  }
+  if (one("SELECT quarter FROM quarter_results WHERE quarter = ?", [quarter]).quarter) {
+    return { locked: false, quarter, reason: "exists" };
+  }
+  try {
+    const result = snapshotQuarter(quarter);
+    return { locked: true, quarter, snapshotAt: result.snapshotAt };
+  } catch (err) {
+    return { locked: false, quarter, reason: "error", error: err.message };
+  }
+}
+
 export function listQuarters() {
   // Keep the requested retroactive 2026 Q1–Q3 periods available even before
   // the calendar reaches them; future periods are shown as unavailable.
@@ -303,6 +348,14 @@ export function seedKpiConfig() {
       } catch { /* leave an unreadable tier payload untouched */ }
     }
     run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('pm_inspections_tiers_v3', '1')");
+  }
+  if (!one("SELECT value FROM app_state WHERE key = 'inspection_building_rule_v1'").value) {
+    const name = one("SELECT value FROM team_settings WHERE key = 'inspection_name_contains'");
+    if (name.value === JSON.stringify("building walkthrough")) {
+      run("UPDATE team_settings SET value = ?, updated_at = ? WHERE key = 'inspection_name_contains'",
+        [JSON.stringify(DEFAULT_TEAM_SETTINGS.inspection_name_contains), new Date().toISOString()]);
+    }
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('inspection_building_rule_v1', '1')");
   }
   if (!one("SELECT value FROM app_state WHERE key = 'inspection_status_labels_v1'").value) {
     const completed = one("SELECT value FROM team_settings WHERE key = 'inspection_completed_statuses'");
@@ -641,7 +694,9 @@ function kpiUtilization(qs, qe, quarter, employeeName) {
 
 function inspectionSettings(settings) {
   return {
-    name: String(settings.inspection_name_contains || "building walkthrough").trim().toLowerCase(),
+    keywords: settings.inspection_name_contains ?? DEFAULT_TEAM_SETTINGS.inspection_name_contains,
+    excludeNames: settings.inspection_exclude_names ?? DEFAULT_TEAM_SETTINGS.inspection_exclude_names,
+    countPropertyLevel: settings.inspection_count_property_level !== false,
     completed: settings.inspection_completed_statuses || [],
     excluded: settings.inspection_excluded_statuses || [],
     includeNonRevenue: settings.inspection_include_non_revenue !== false,
@@ -658,14 +713,16 @@ function inspectionRows(qs, qe, scope, settings) {
     unitGroup.params
   ).c);
   const inspections = many(
-    `SELECT i.property_id, i.property_name, i.status, i.marked_done_on, i.inspected_on, i.inspection_name
+    `SELECT i.property_id, i.property_name, i.status, i.marked_done_on, i.inspected_on, i.inspection_name,
+            i.template_name, i.unit, i.unit_id
      FROM inspections i LEFT JOIN properties p ON p.id = i.property_id
-     WHERE LOWER(COALESCE(i.inspection_name,'')) LIKE ?${group.sql}`,
-    ["%" + cfg.name + "%", ...group.params]
+     WHERE 1=1${group.sql}`,
+    group.params
   );
   const byProperty = new Map();
   for (const inspection of inspections) {
     if (!inspectionIsCompleted(inspection, cfg.completed, cfg.excluded)) continue;
+    if (!inspectionCountsAsBuilding(inspection, cfg)) continue;
     const done = isoDate(inspection.marked_done_on) || isoDate(inspection.inspected_on);
     if (!done || done < qs || done >= qe) continue;
     const key = inspection.property_id || inspection.property_name;
@@ -759,17 +816,6 @@ function kpiVendorIns(settings) {
 
 function commercialMarks() {
   return many("SELECT unit_id, property_name, unit_name, tenant_name FROM commercial_units");
-}
-
-function isCommercialTenant(row, settings, marks) {
-  const marked = marks.some((mark) => labelsMatch({
-    unit_id: row.unit_id, unit_name: row.unit || row.unit_name, property_name: row.property_name, tenant_name: row.tenant_name,
-  }, mark));
-  if (marked) return true;
-  const type = String(settings.commercial_tenant_type || "Commercial").trim().toLowerCase();
-  if (!type) return false;
-  return [row.tenant_type, row.commercial_lease_type, row.unit_type, row.unit_directory_type]
-    .some((value) => String(value || "").toLowerCase().includes(type));
 }
 
 function tenantRows(scope, settings, { commercial = false } = {}) {

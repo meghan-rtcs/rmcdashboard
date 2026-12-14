@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getDb } from "./db.js";
-import { occupancyHistory, recordOccupancyMonth } from "./occupancy-history.js";
+import { delinquencyHistory, occupancyHistory, recordDelinquencyMonth, recordOccupancyMonth } from "./occupancy-history.js";
 
 test("occupancy history starts with observed data, preserves zero and gaps, and updates only its month", () => {
   const db = getDb();
@@ -24,4 +24,26 @@ test("occupancy history starts with observed data, preserves zero and gaps, and 
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM monthly_snapshots").get().n, 2);
   assert.equal(occupancyHistory(months).at(-1).rate, 50);
   assert.equal(occupancyHistory(months)[0].rate, 50);
+});
+
+test("delinquency history keeps a recorded zero and leaves months with no snapshot null", () => {
+  const db = getDb();
+  db.exec("DELETE FROM monthly_snapshots");
+  const months = ["2026-01", "2026-02", "2026-03"];
+  assert.deepEqual(delinquencyHistory(months), [
+    { month: "2026-01", total: null },
+    { month: "2026-02", total: null },
+    { month: "2026-03", total: null },
+  ]);
+  recordDelinquencyMonth("2026-03-14T00:00:00Z", 97536.53);
+  recordDelinquencyMonth("2026-02-02T00:00:00Z", 0);
+  assert.deepEqual(delinquencyHistory(months), [
+    { month: "2026-01", total: null },
+    { month: "2026-02", total: 0 },
+    { month: "2026-03", total: 97536.53 },
+  ]);
+  recordDelinquencyMonth("2026-03-20T00:00:00Z", 100);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM monthly_snapshots WHERE metric = 'delinquency_total'").get().n, 2);
+  assert.equal(delinquencyHistory(months)[2].total, 100);
+  assert.equal(delinquencyHistory(months)[1].total, 0);
 });
