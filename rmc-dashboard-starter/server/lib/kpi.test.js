@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { scoreTier, quarterBounds, incentiveShares } from "./kpi.js";
 import { catchUpEndedQuarter, computeTeamQuarter, currentQuarter, getTeamDrilldown, getTeamQuarter, mostRecentEndedQuarter, quarterLastDay, seedKpiConfig, snapshotQuarter } from "./kpi.js";
-import { classifyVendorLiability, vendorComplianceCounts, vendorIsExempt } from "./aggregator.js";
+import { buildDashboard, classifyVendorLiability, vendorComplianceCounts, vendorIsExempt } from "./aggregator.js";
 import { getDb, queryOne, run } from "./db.js";
-import { observeNonRevenue, propertyGroupValues } from "./sync.js";
+import { indexPropertyGroupDirectory, mergePropertyGroups, observeNonRevenue, propertyGroupValues } from "./sync.js";
+import { commercialGroupSyncNote, isCommercialGroupName, isCommercialTenant, isPrimaryTenant, resolveCommercialGroup } from "./team-metrics.js";
 import { DEFAULT_TEAM_SETTINGS, REQUIRED_KPI_DEFAULTS } from "./team-settings.js";
 import { completionStat, inspectionCountsAsBuilding, inspectionIsCompleted, mapChargeDetailRow, mapInspectionDetailRow, vacancyGap, vendorInsuranceSummary } from "./team-metrics.js";
 
@@ -53,6 +54,63 @@ test("AppFolio comma-separated property_group_id values preserve exact IDs", () 
   assert.deepEqual(groups.map((g) => g.id), ["1", "10", "14"]);
   assert.deepEqual(groups.map((g) => g.label), ["AppFolio group 1", "AppFolio group 10", "AppFolio group 14"]);
   assert.notEqual(groups[0].id, groups[1].id);
+});
+
+test("Commercial Properties matches only the trimmed group name", () => {
+  assert.equal(isCommercialGroupName("Commercial Properties"), true);
+  assert.equal(isCommercialGroupName("  commercial properties  "), true);
+  assert.equal(isCommercialGroupName("COMMERCIAL PROPERTIES"), true);
+  assert.equal(isCommercialGroupName("Commercial Property"), false);
+  assert.equal(isCommercialGroupName("AppFolio group 11"), false);
+  const named = [{ id: "property_group_id:4", label: "  Commercial Properties " }, { id: "property_group_id:2", label: "AppFolio group 2" }];
+  assert.equal(resolveCommercialGroup(named, { reportAvailable: true }).id, "property_group_id:4");
+  assert.equal(resolveCommercialGroup([{ id: "property_group_id:11", label: "AppFolio group 11" }], {
+    reportAvailable: true, configuredGroupId: "11",
+  }).found, false);
+  assert.equal(resolveCommercialGroup([{ id: "property_group_id:11", label: "AppFolio group 11" }], {
+    reportAvailable: false, configuredGroupId: "11",
+  }).id, "property_group_id:11");
+  assert.equal(resolveCommercialGroup([{ id: "property_group_id:11", label: "AppFolio group 11" }], {
+    reportAvailable: false, configuredGroupId: "",
+  }).found, false);
+  assert.equal(commercialGroupSyncNote([{ id: "property_group_id:11", label: "AppFolio group 11" }], {
+    reportAvailable: true, configuredGroupId: "11",
+  }), "Commercial Properties group was not found in property_group_directory.");
+});
+
+test("property group directory stores the group id, name, and member properties", () => {
+  const indexed = indexPropertyGroupDirectory([
+    { property_group_id: 11, property_group_name: "Commercial Properties", property_id: 1062 },
+    { property_group_id: "11", property_group_name: "Commercial Properties", property_id: "1249" },
+    { property_group_id: 4, property_group_name: "Other", property_id: 9 },
+    { portfolio: "Main", portfolio_id: 1, property_id: 3 },
+  ]);
+  assert.equal(indexed.length, 2);
+  const commercial = indexed.find((group) => group.id === "11");
+  assert.equal(commercial.label, "Commercial Properties");
+  assert.deepEqual([...commercial.propertyIds].sort(), ["1062", "1249"]);
+  const merged = mergePropertyGroups([
+    { id: "property_group_id:11", label: "AppFolio group 11", source_field: "property_group_id", propertyIds: ["old"] },
+  ], indexed);
+  const stored = merged.find((group) => group.id === "property_group_id:11");
+  assert.equal(stored.label, "Commercial Properties");
+  assert.equal(stored.source_field, "property_group_directory");
+  assert.deepEqual([...stored.propertyIds].sort(), ["1062", "1249"]);
+  assert.equal(merged.some((group) => group.id === "property_group_id:4"), true);
+});
+
+test("only an affirmative primary_tenant flag is the primary tenant", () => {
+  const group = { found: true, propertyIds: new Set(["p1"]), statuses: ["Current"] };
+  const base = { property_id: "p1", status: "Current", tenant_type: "Financially Responsible" };
+  assert.equal(isPrimaryTenant({ primary_tenant: "Yes" }), true);
+  assert.equal(isPrimaryTenant({ primary_tenant: " YES " }), true);
+  assert.equal(isCommercialTenant({ ...base, primary_tenant: "Yes" }, group), true);
+  assert.equal(isCommercialTenant({ ...base, primary_tenant: "No", tenant_type: "Co-signer" }, group), false);
+  assert.equal(isCommercialTenant({ ...base, primary_tenant: "No", tenant_type: "Other Occupant" }, group), false);
+  assert.equal(isCommercialTenant({ ...base, primary_tenant: "", tenant_type: "Financially Responsible" }, group), false);
+  assert.equal(isCommercialTenant({ ...base, primary_tenant: "Yes", property_id: "p2" }, group), false);
+  assert.equal(isCommercialTenant({ ...base, primary_tenant: "Yes", status: "Past" }, group), false);
+  assert.equal(isCommercialTenant({ ...base, primary_tenant: "Yes" }, { found: false, propertyIds: new Set(["p1"]), statuses: ["Current"] }), false);
 });
 
 test("even KPI shares retain every cent of a $1,000 incentive", () => {
@@ -473,28 +531,39 @@ test("vendor exempt tag is removed from the in-scope insurance count", () => {
   assert.notEqual(classifyVendorLiability({ liability_expires: today, status: "active", tags: "", insurance_exempt: 0, custom_fields: "{}" }, DEFAULT_TEAM_SETTINGS, now), "expired");
 });
 
-test("commercial tenant insurance scores in the bookkeeping rollup and expired policies are not covered", () => {
+test("commercial tenant insurance scores in the bookkeeping rollup and expired policies are not covered", async () => {
   getDb();
   unscoped();
   run("DELETE FROM tenant_insurance");
   run("DELETE FROM commercial_units");
+  run("DELETE FROM properties");
+  run("DELETE FROM property_groups");
+  run("DELETE FROM property_group_members");
   run("DELETE FROM app_state WHERE key = 'commercial_insurance_scored_v1'");
+  run("DELETE FROM app_state WHERE key = 'property_group_directory'");
   run(`INSERT INTO team_settings (key, value, updated_at) VALUES ('commercial_insurance_bonus', 'false', 'now')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
+  run(`INSERT INTO team_settings (key, value, updated_at) VALUES ('commercial_property_group_id', '""', 'now')
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
   const future = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
   const past = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-  run(`INSERT INTO tenant_insurance (tenant_name, property_name, unit, tenant_type, status, insurance_expiration) VALUES
-    ('Com Current','P','1','Commercial','Current','${future}'),
-    ('Com Expired','P','2','Commercial','Current','${past}'),
-    ('Com None','P','3','Commercial','Current',''),
-    ('Res Current','P','4','Residential','Current','${future}'),
-    ('Res Expired','P','5','Residential','Current','${past}'),
-    ('Res None','P','6','Residential','Current',''),
-    ('Com Past','P','7','Commercial','Past','${future}')`);
+  run(`INSERT INTO properties (id, property_name) VALUES ('p1','P'), ('p2','Other')`);
+  run(`INSERT INTO property_groups (id, label, source_field, synced_at) VALUES
+    ('property_group_id:11','Commercial Properties','property_group_directory','now'),
+    ('property_group_id:2','AppFolio group 2','property_group_id','now')`);
+  run(`INSERT INTO property_group_members (group_id, property_id) VALUES ('property_group_id:11','p1'), ('property_group_id:2','p2')`);
+  run(`INSERT INTO app_state (key, value) VALUES ('property_group_directory', '{"ok":true}')`);
+  run(`INSERT INTO tenant_insurance (tenant_name, property_name, property_id, unit, tenant_type, status, insurance_expiration, primary_tenant) VALUES
+    ('Com Current','P','p1','1','Financially Responsible','Current','${future}','Yes'),
+    ('Com Expired','P','p1','2','Financially Responsible','Current','${past}','Yes'),
+    ('Com None','P','p1','3','Financially Responsible','Current','','Yes'),
+    ('Com Current 2','P','p1','8','Financially Responsible','Current','${future}','Yes'),
+    ('Co Signer','P','p1','1','Co-signer','Current','${future}','No'),
+    ('Roommate','P','p1','1','Other Occupant','Current','${future}','No'),
+    ('Shop','Other','p2','Store','Commercial','Current','${future}','Yes'),
+    ('Com Past','P','p1','7','Financially Responsible','Past','${future}','Yes')`);
   const quarter = currentQuarter();
-  run("INSERT INTO commercial_units (unit_id, property_name, unit_name, tenant_name, created_at) VALUES ('store','P','Store','Shop','now')");
-  run(`INSERT INTO tenant_insurance (tenant_name, property_name, unit, tenant_type, status, insurance_expiration) VALUES
-    ('Shop','P','Store','Residential','Current','${future}')`);
+  run("INSERT INTO commercial_units (unit_id, property_name, unit_name, tenant_name, created_at) VALUES ('store','Other','Store','Shop','now')");
   const result = computeTeamQuarter(quarter);
   const commercial = result.kpis.find((row) => row.id === "bk_commercial_ins");
   assert.equal(commercial.department, "Bookkeeping");
@@ -517,11 +586,17 @@ test("commercial tenant insurance scores in the bookkeeping rollup and expired p
   assert.equal(scoredLine.tier, "none");
   assert.equal(queryOne("SELECT key FROM team_settings WHERE key = 'commercial_insurance_bonus'"), undefined);
   const commercialRows = getTeamDrilldown("team_bk_commercial_ins", quarter).rows;
-  assert.ok(commercialRows.some((row) => row.tenant_name === "Shop"));
-  assert.ok(commercialRows.some((row) => row.tenant_name === "Com Current"));
+  assert.deepEqual(commercialRows.map((row) => row.tenant_name).sort(), ["Com Current", "Com Current 2", "Com Expired", "Com None"]);
+  assert.equal(commercialRows.some((row) => row.tenant_name === "Shop" || row.tenant_name === "Co Signer" || row.tenant_name === "Roommate"), false);
   const rentersRows = getTeamDrilldown("team_bk_renters_ins", quarter).rows;
-  assert.equal(rentersRows.some((row) => row.tenant_name === "Shop" || row.tenant_type === "Commercial"), false);
-  assert.equal(rentersRows.filter((row) => row.coverage === "current").length, 1);
+  assert.equal(rentersRows.some((row) => ["Com Current", "Com Current 2", "Com Expired", "Com None"].includes(row.tenant_name)), false);
+  assert.ok(rentersRows.some((row) => row.tenant_name === "Shop"));
+  assert.ok(rentersRows.some((row) => row.tenant_name === "Co Signer"));
+  const dashboard = await buildDashboard("this_month");
+  const tracked = dashboard.dashboard.operations.insurance.tenants.commercialTracked;
+  const withPolicy = commercialRows.filter((row) => String(row.insurance_expiration || "").trim());
+  assert.equal(tracked, withPolicy.length);
+  assert.equal(tracked, 3);
   run("DELETE FROM quarter_results WHERE quarter = '2019-Q4'");
   run("INSERT INTO quarter_results (quarter, payload, snapshot_at) VALUES (?, ?, ?)", [
     "2019-Q4",
@@ -541,6 +616,44 @@ test("commercial tenant insurance scores in the bookkeeping rollup and expired p
   assert.equal(retroLine.tier, "better");
   assert.equal(retroLine.payout, 750);
   run("DELETE FROM quarter_results WHERE quarter = '2019-Q4'");
+});
+
+test("a missing Commercial Properties group leaves Operations and Team Performance without a value", async () => {
+  getDb();
+  unscoped();
+  run("DELETE FROM tenant_insurance");
+  run("DELETE FROM properties");
+  run("DELETE FROM property_groups");
+  run("DELETE FROM property_group_members");
+  run("DELETE FROM app_state WHERE key = 'property_group_directory'");
+  run(`INSERT INTO team_settings (key, value, updated_at) VALUES ('commercial_property_group_id', '""', 'now')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
+  run("INSERT OR REPLACE INTO properties (id, property_name) VALUES ('p1','P')");
+  run(`INSERT INTO property_groups (id, label, source_field, synced_at) VALUES ('property_group_id:11','AppFolio group 11','property_group_id','now')`);
+  run("INSERT INTO property_group_members (group_id, property_id) VALUES ('property_group_id:11','p1')");
+  run(`INSERT INTO app_state (key, value) VALUES ('property_group_directory', '{"ok":true}')`);
+  run(`INSERT INTO tenant_insurance (tenant_name, property_name, property_id, unit, status, insurance_expiration, primary_tenant) VALUES
+    ('Ada','P','p1','1','Current','2099-01-01','Yes')`);
+  const quarter = currentQuarter();
+  const missing = computeTeamQuarter(quarter).kpis.find((row) => row.id === "bk_commercial_ins");
+  assert.equal(missing.value, null);
+  assert.equal(missing.detail, null);
+  assert.notEqual(missing.value, 0);
+  let dashboard = await buildDashboard("this_month");
+  assert.equal(dashboard.dashboard.operations.insurance.tenants.commercialTracked, null);
+  run(`UPDATE team_settings SET value = '"11"' WHERE key = 'commercial_property_group_id'`);
+  const ignored = computeTeamQuarter(quarter).kpis.find((row) => row.id === "bk_commercial_ins");
+  assert.equal(ignored.value, null);
+  run(`UPDATE app_state SET value = '{"ok":false}' WHERE key = 'property_group_directory'`);
+  const fallback = computeTeamQuarter(quarter).kpis.find((row) => row.id === "bk_commercial_ins");
+  assert.equal(fallback.value, 100);
+  dashboard = await buildDashboard("this_month");
+  assert.equal(dashboard.dashboard.operations.insurance.tenants.commercialTracked, 1);
+  run(`UPDATE team_settings SET value = '""' WHERE key = 'commercial_property_group_id'`);
+  const unset = computeTeamQuarter(quarter).kpis.find((row) => row.id === "bk_commercial_ins");
+  assert.equal(unset.value, null);
+  dashboard = await buildDashboard("this_month");
+  assert.equal(dashboard.dashboard.operations.insurance.tenants.commercialTracked, null);
 });
 
 test("delinquency is current-period unpaid over charged rent and drops evict and manual exclusions from both sides", () => {

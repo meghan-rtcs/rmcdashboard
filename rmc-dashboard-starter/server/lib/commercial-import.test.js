@@ -6,7 +6,6 @@ import { fileURLToPath } from "url";
 import { getDb, query, run } from "./db.js";
 import { buildDashboard } from "./aggregator.js";
 import { isCommercialTenant } from "./team-metrics.js";
-import { DEFAULT_TEAM_SETTINGS } from "./team-settings.js";
 import { formatCommercialPlan, matchCommercialUnit, planCommercialImport } from "./commercial-import.js";
 import sheet from "../../scripts/data/commercial-units.json" with { type: "json" };
 
@@ -54,23 +53,32 @@ test("obvious unit typos match the directory unit and a second import does not d
   plan = planCommercialImport(sample, query("SELECT id, property_name, unit_name, tenant_name, address FROM units"),
     query("SELECT id, unit_id, property_name, unit_name, tenant_name FROM commercial_units"));
   assert.equal(plan.every((row) => row.action === "skip"), true);
-  const marked = query("SELECT unit_id, property_name, unit_name, tenant_name FROM commercial_units WHERE unit_name = '1451 Church Street'");
   assert.equal(isCommercialTenant({
-    unit_id: "church", property_name: "Church and Cesar Chavez", unit: "1451 Church Street", tenant_name: "Someone New", tenant_type: "",
-  }, DEFAULT_TEAM_SETTINGS, marked), true);
+    unit_id: "church", property_name: "Church and Cesar Chavez", unit: "1451 Church Street", tenant_name: "Someone New",
+    tenant_type: "Commercial", primary_tenant: "Yes", status: "Current", property_id: "church-property",
+  }, { found: true, propertyIds: new Set(["somewhere-else"]), statuses: ["Current"] }), false);
 });
 
-test("operations commercial count includes commercial unit marks", async () => {
+test("operations commercial count uses the property group and ignores imported unit marks", async () => {
   getDb();
   run("DELETE FROM tenant_insurance");
   run("DELETE FROM commercial_units");
   run("DELETE FROM units");
-  run(`INSERT INTO units (id, property_name, unit_name) VALUES ('u1','P','Store')`);
-  run(`INSERT INTO tenant_insurance (tenant_name, property_name, unit, tenant_type, status, insurance_expiration) VALUES
-    ('Shop','P','Store','','Current','2099-01-01'),
-    ('Home','P','2','Residential','Current','2099-01-01')`);
+  run("DELETE FROM properties");
+  run("DELETE FROM property_groups");
+  run("DELETE FROM property_group_members");
+  run("DELETE FROM app_state WHERE key = 'property_group_directory'");
+  run("INSERT INTO properties (id, property_name) VALUES ('p1','P'), ('p2','Home')");
+  run(`INSERT INTO property_groups (id, label, source_field, synced_at) VALUES
+    ('property_group_id:11',' commercial properties ','property_group_directory','now')`);
+  run("INSERT INTO property_group_members (group_id, property_id) VALUES ('property_group_id:11','p1')");
+  run(`INSERT INTO app_state (key, value) VALUES ('property_group_directory', '{"ok":true}')`);
+  run(`INSERT INTO tenant_insurance (tenant_name, property_name, property_id, unit, tenant_type, status, insurance_expiration, primary_tenant) VALUES
+    ('Shop','P','p1','Store','','Current','2099-01-01','Yes'),
+    ('Roommate','P','p1','Store','Other Occupant','Current','2099-01-01','No'),
+    ('Home','Home','p2','2','Residential','Current','2099-01-01','Yes')`);
   run(`INSERT INTO commercial_units (unit_id, property_name, unit_name, tenant_name, created_at) VALUES
-    ('u1','P','Store','Shop','now')`);
+    ('u-home','Home','2','Home','now')`);
   const dashboard = await buildDashboard("this_month");
   assert.equal(dashboard.dashboard.operations.insurance.tenants.commercialTracked, 1);
 });

@@ -1,11 +1,11 @@
 // ── AppFolio → SQLite sync ───────────────────────────────────────────────────
 import { appfolio } from "./appfolio.js";
-import { getDb, clearTable, upsertMany, run, queryOne } from "./db.js";
+import { getDb, clearTable, upsertMany, run, query, queryOne } from "./db.js";
 import { buildDelinquencyAging, countActiveProspects, daysAgoIso } from "./aggregator.js";
 import { catchUpEndedQuarter } from "./kpi.js";
 import { recordDelinquencyMonth, recordOccupancyMonth } from "./occupancy-history.js";
 import { DEFAULT_TEAM_SETTINGS } from "./team-settings.js";
-import { addDays, applyVendorTagExemption, mapChargeDetailRow, mapInspectionDetailRow, nonRevenueDates } from "./team-metrics.js";
+import { addDays, applyVendorTagExemption, commercialGroupSyncNote, mapChargeDetailRow, mapInspectionDetailRow, nonRevenueDates, primaryTenantFieldNote, primaryTenantValue } from "./team-metrics.js";
 
 function setting(key) {
   try {
@@ -71,9 +71,8 @@ export function observeNonRevenue(rows, observedOn) {
 const TS = () => new Date().toISOString();
 const safe = (p, fb) => p.catch(e => { console.warn("[sync] non-fatal:", e.message); return fb; });
 
-// property_directory is the verified source. AppFolio exposes group IDs, not
-// official names, in this account, so IDs are shown transparently rather than
-// inventing a label or guessing another report endpoint.
+// property_directory exposes group ids. property_group_directory supplies the
+// group name and its member properties when that report is available.
 export function propertyGroupValues(record) {
   return Object.entries(record).flatMap(([key, value]) => {
     if (value == null || value === "") return [];
@@ -89,6 +88,81 @@ export function propertyGroupValues(record) {
       return label ? { id: label, label, field: key } : null;
     }).filter(Boolean);
   });
+}
+
+// property_group_directory is one row per property membership.
+export function indexPropertyGroupDirectory(rows) {
+  const groups = new Map();
+  for (const row of rows || []) {
+    const id = String(row.property_group_id ?? "").trim();
+    if (!id) continue;
+    const name = String(row.property_group_name ?? "").trim();
+    const propertyId = String(row.property_id ?? "").trim();
+    if (!groups.has(id)) groups.set(id, { id, label: name, propertyIds: new Set() });
+    const group = groups.get(id);
+    if (name && !group.label) group.label = name;
+    if (propertyId) group.propertyIds.add(propertyId);
+  }
+  return [...groups.values()];
+}
+
+export function mergePropertyGroups(existing, directoryGroups) {
+  const byId = new Map();
+  for (const group of existing || []) {
+    byId.set(group.id, {
+      id: group.id,
+      label: group.label,
+      source_field: group.source_field,
+      propertyIds: new Set(group.propertyIds || []),
+    });
+  }
+  for (const directory of directoryGroups || []) {
+    const id = `property_group_id:${directory.id}`;
+    const name = String(directory.label || "").trim();
+    const propertyIds = new Set(directory.propertyIds || []);
+    const current = byId.get(id);
+    if (current) {
+      if (propertyIds.size) current.propertyIds = propertyIds;
+      if (name) {
+        current.label = name;
+        current.source_field = "property_group_directory";
+      }
+    } else {
+      byId.set(id, {
+        id,
+        label: name || `AppFolio group ${directory.id}`,
+        source_field: name ? "property_group_directory" : "property_group_id",
+        propertyIds,
+      });
+    }
+  }
+  return [...byId.values()];
+}
+
+function storedPropertyGroups() {
+  const members = query("SELECT group_id, property_id FROM property_group_members");
+  const byGroup = new Map();
+  for (const row of members) {
+    if (!byGroup.has(row.group_id)) byGroup.set(row.group_id, []);
+    if (row.property_id) byGroup.get(row.group_id).push(String(row.property_id));
+  }
+  return query("SELECT id, label, source_field FROM property_groups").map((group) => ({
+    ...group,
+    propertyIds: byGroup.get(group.id) || [],
+  }));
+}
+
+function writePropertyGroups(groups, syncedAt) {
+  clearTable("property_group_members");
+  clearTable("property_groups");
+  const groupRows = groups.map((group) => ({
+    id: group.id, label: group.label, source_field: group.source_field, synced_at: syncedAt,
+  }));
+  const memberships = groups.flatMap((group) => [...group.propertyIds].filter(Boolean).map((propertyId) => ({
+    group_id: group.id, property_id: propertyId,
+  })));
+  if (groupRows.length) upsertMany("property_groups", groupRows, ["id", "label", "source_field", "synced_at"]);
+  if (memberships.length) upsertMany("property_group_members", memberships, ["group_id", "property_id"]);
 }
 
 const PACIFIC_DAY = new Intl.DateTimeFormat("en-CA", {
@@ -263,6 +337,7 @@ export async function syncAll() {
   const currentMonth = todayIso.slice(0, 7);
   const yearAgoMonth = yearAgoIso.slice(0, 7);
   const synced_at = TS();
+  let propertyGroupDirectoryOk = false;
 
   console.log("[sync] Starting AppFolio sync...");
 
@@ -580,9 +655,8 @@ export async function syncAll() {
   try {
     const rows = await appfolio.propertyDirectory();
     clearTable("properties");
-    // The report itself is the verified API surface. Only fields actually
-    // present in returned records whose names explicitly identify a group are
-    // exposed; this deliberately does not guess an AppFolio group endpoint.
+    // property_directory contributes group ids. Names are applied afterward
+    // from property_group_directory when that report succeeds.
     const discoveredGroups = new Map();
     const propertyMemberships = [];
     const mapped = rows.map(r => {
@@ -614,6 +688,22 @@ export async function syncAll() {
     totalRecords += mapped.length;
     console.log(`[sync] Properties: ${mapped.length}`);
   } catch (e) { errors.push(`properties: ${e.message}`); console.error("[sync]", e.message); }
+
+  try {
+    const rows = await appfolio.propertyGroupDirectory();
+    const named = indexPropertyGroupDirectory(rows);
+    writePropertyGroups(mergePropertyGroups(storedPropertyGroups(), named), synced_at);
+    propertyGroupDirectoryOk = true;
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('property_group_directory', ?)",
+      [JSON.stringify({ ok: true, groups: named.length, at: synced_at })]);
+    console.log(`[sync] Property group directory: ${named.length} groups`);
+  } catch (e) {
+    propertyGroupDirectoryOk = false;
+    run("INSERT OR REPLACE INTO app_state (key, value) VALUES ('property_group_directory', ?)",
+      [JSON.stringify({ ok: false, error: e.message, at: synced_at })]);
+    errors.push(`property_group_directory: ${e.message}`);
+    console.error("[sync]", e.message);
+  }
 
   // ── 10. Guest card inquiries (full history) ─────────────────────────────
   // Active prospects keep a card whose inquiry is old when its last activity
@@ -715,7 +805,10 @@ export async function syncAll() {
     const mapped = rows.map(r => ({
       tenant_name: r.tenant || [r.first_name, r.last_name].filter(Boolean).join(" ") || r.company_name || "",
       property_name: r.property_name || r.property || "",
+      property_id: r.property_id != null && String(r.property_id).trim() !== "" ? String(r.property_id) : "",
       unit: r.unit || "",
+      unit_id: r.unit_id != null && String(r.unit_id).trim() !== "" ? String(r.unit_id) : "",
+      occupancy_id: r.occupancy_id != null && String(r.occupancy_id).trim() !== "" ? String(r.occupancy_id) : "",
       tenant_type: r.tenant_type || "",
       commercial_lease_type: r.commercial_lease_type || "",
       status: r.status || "",
@@ -723,11 +816,17 @@ export async function syncAll() {
       policy_number: r.insurance_policy_number || "",
       insurance_expiration: r.insurance_expiration || "",
       unit_type: r.unit_type || "",
+      primary_tenant: primaryTenantValue(r),
       synced_at,
     }));
-    const cols = ["tenant_name","property_name","unit","tenant_type","commercial_lease_type",
-      "status","insurance_company","policy_number","insurance_expiration","unit_type","synced_at"];
+    const cols = ["tenant_name","property_name","property_id","unit","unit_id","occupancy_id","tenant_type","commercial_lease_type",
+      "status","insurance_company","policy_number","insurance_expiration","unit_type","primary_tenant","synced_at"];
     if (mapped.length) upsertMany("tenant_insurance", mapped, cols);
+    const primaryNote = primaryTenantFieldNote(mapped);
+    if (primaryNote) {
+      console.warn(`[sync] ${primaryNote}`);
+      errors.push(primaryNote);
+    }
     totalRecords += mapped.length;
     console.log(`[sync] Tenant insurance: ${mapped.length} tenants`);
   } catch (e) { errors.push(`tenant_insurance: ${e.message}`); console.error("[sync]", e.message); }
@@ -818,6 +917,15 @@ export async function syncAll() {
   } catch (e) {
     errors.push(`quarter_snapshot: ${e.message}`);
     console.error("[sync]", e.message);
+  }
+
+  const groupNote = commercialGroupSyncNote(query("SELECT id, label FROM property_groups"), {
+    reportAvailable: propertyGroupDirectoryOk,
+    configuredGroupId: setting("commercial_property_group_id"),
+  });
+  if (groupNote) {
+    console.warn(`[sync] ${groupNote}`);
+    errors.push(groupNote);
   }
 
   // ── Sync log ────────────────────────────────────────────────────────────

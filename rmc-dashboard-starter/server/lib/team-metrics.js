@@ -224,18 +224,89 @@ export function inspectionCountsAsBuilding(row, options = {}) {
   return countPropertyLevel && inspectionIsPropertyLevel(row);
 }
 
-export function isCommercialTenant(row, settings, marks) {
-  const marked = (marks || []).some((mark) => labelsMatch({
-    unit_id: row.unit_id,
-    unit_name: row.unit || row.unit_name,
-    property_name: row.property_name,
-    tenant_name: row.tenant_name,
-  }, mark));
-  if (marked) return true;
-  const type = String(settings?.commercial_tenant_type || "Commercial").trim().toLowerCase();
-  if (!type) return false;
-  return [row.tenant_type, row.commercial_lease_type, row.unit_type, row.unit_directory_type]
-    .some((value) => String(value || "").toLowerCase().includes(type));
+// Tenant Directory "Primary Tenant" column. Reports API rows in this client
+// are snake_case; camelCase is accepted when the payload uses it. Values
+// seen for this column are Yes / No.
+const PRIMARY_TENANT_KEYS = ["primary_tenant", "primaryTenant", "PrimaryTenant"];
+
+export function primaryTenantValue(record) {
+  const row = record || {};
+  for (const key of PRIMARY_TENANT_KEYS) {
+    if (row[key] == null) continue;
+    const text = String(row[key]).trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+// Affirmative primary-tenant flag only. Financially Responsible is a
+// different column and can include more than the primary leaseholder.
+export function isPrimaryTenant(row) {
+  const text = String(row?.primary_tenant ?? "").trim().toLowerCase();
+  return text === "yes" || text === "y" || text === "true" || text === "1";
+}
+
+export function primaryTenantFieldNote(rows) {
+  const list = rows || [];
+  if (!list.length || list.some((row) => isPrimaryTenant(row))) return "";
+  const anyValue = list.some((row) => String(row.primary_tenant || "").trim());
+  if (!anyValue) return "Tenant directory rows have no primary_tenant value, so commercial tenants cannot be identified.";
+  return "Tenant directory primary_tenant values are present but none mark a primary tenant, so commercial tenants cannot be identified.";
+}
+
+export const COMMERCIAL_PROPERTY_GROUP_NAME = "Commercial Properties";
+
+export function isCommercialGroupName(label) {
+  return String(label || "").trim().toLowerCase() === COMMERCIAL_PROPERTY_GROUP_NAME.toLowerCase();
+}
+
+export function groupIdMatches(group, configured) {
+  const want = String(configured || "").trim();
+  const id = String(group?.id || "").trim();
+  if (!want || !id) return false;
+  if (id === want) return true;
+  const suffix = id.includes(":") ? id.slice(id.lastIndexOf(":") + 1) : "";
+  return suffix === want;
+}
+
+// Name match wins whenever a synced group is named Commercial Properties.
+// commercial_property_group_id is used only when the group directory report
+// did not succeed and no synced group carries that name. There is no default id.
+export function resolveCommercialGroup(groups, { reportAvailable = false, configuredGroupId = "" } = {}) {
+  const list = groups || [];
+  const named = list.filter((group) => isCommercialGroupName(group.label));
+  if (named.length === 1) return { found: true, id: named[0].id, label: String(named[0].label || "").trim(), via: "name" };
+  if (reportAvailable || named.length > 1) return { found: false, id: "", label: "", via: "name" };
+  const configured = String(configuredGroupId || "").trim();
+  const matches = configured ? list.filter((group) => groupIdMatches(group, configured)) : [];
+  if (matches.length === 1) return { found: true, id: matches[0].id, label: String(matches[0].label || "").trim(), via: "setting" };
+  return { found: false, id: "", label: "", via: "setting" };
+}
+
+export function commercialGroupSyncNote(groups, options = {}) {
+  const resolved = resolveCommercialGroup(groups, options);
+  if (resolved.found) return "";
+  const named = (groups || []).filter((group) => isCommercialGroupName(group.label));
+  if (named.length > 1) return "Commercial Properties group was not found. More than one property group has that name.";
+  if (!options.reportAvailable) {
+    if (!String(options.configuredGroupId || "").trim()) {
+      return "Commercial Properties group was not found. property_group_directory is unavailable and commercial_property_group_id is not set.";
+    }
+    return "Commercial Properties group was not found. property_group_directory is unavailable and commercial_property_group_id does not match a synced property group.";
+  }
+  return "Commercial Properties group was not found in property_group_directory.";
+}
+
+// Current lease: tenant directory status is in the configured current-status
+// list (default Current). Primary tenant: primary_tenant is Yes. Property:
+// property_id is a member of the resolved Commercial Properties group.
+export function isCommercialTenant(row, group) {
+  if (!group?.found) return false;
+  if (!statusListed(row?.status, group.statuses || ["Current"])) return false;
+  if (!isPrimaryTenant(row)) return false;
+  const propertyId = String(row?.property_id || "").trim();
+  if (!propertyId || !group.propertyIds) return false;
+  return group.propertyIds.has(propertyId);
 }
 
 export function inspectionCredit({ inspectedUnitCounts, portfolioUnits }) {

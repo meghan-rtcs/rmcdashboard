@@ -306,8 +306,8 @@ function migrate() {
       synced_at TEXT
     );
 
-    -- Groups are discovered only from fields returned by AppFolio's verified
-    -- property_directory report. No group endpoint is guessed or invented.
+    -- Group ids come from property_directory. Names and membership come from
+    -- property_group_directory when that report succeeds.
     CREATE TABLE IF NOT EXISTS property_groups (
       id TEXT PRIMARY KEY,
       label TEXT NOT NULL,
@@ -390,9 +390,13 @@ function migrate() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       tenant_name TEXT,
       property_name TEXT, unit TEXT,
-      tenant_type TEXT,           -- e.g. Commercial / Residential
+      tenant_type TEXT,
       commercial_lease_type TEXT,
       status TEXT,
+      primary_tenant TEXT,
+      property_id TEXT,
+      unit_id TEXT,
+      occupancy_id TEXT,
       insurance_company TEXT,
       policy_number TEXT,
       insurance_expiration TEXT,  -- YYYY-MM-DD
@@ -458,8 +462,7 @@ function migrate() {
       note TEXT, created_at TEXT
     );
 
-    -- Owner-marked commercial units. Buildings are mixed use, so a property
-    -- group cannot separate the commercial ground floor from the apartments.
+    -- Imported commercial unit list. Retained, but commercial metrics ignore it.
     CREATE TABLE IF NOT EXISTS commercial_units (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       unit_id TEXT, property_name TEXT, unit_name TEXT, tenant_name TEXT,
@@ -482,6 +485,10 @@ function migrate() {
   addCol("kpi_config", "property_group_override", "TEXT");
   addCol("units", "unit_type", "TEXT");
   addCol("tenant_insurance", "unit_type", "TEXT");
+  addCol("tenant_insurance", "primary_tenant", "TEXT");
+  addCol("tenant_insurance", "property_id", "TEXT");
+  addCol("tenant_insurance", "unit_id", "TEXT");
+  addCol("tenant_insurance", "occupancy_id", "TEXT");
   addCol("vendors", "tags", "TEXT");
   addCol("vendors", "insurance_exempt", "INTEGER");
   addCol("vendors", "exempt_tag", "TEXT");
