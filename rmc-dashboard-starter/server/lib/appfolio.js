@@ -108,6 +108,9 @@ export const appfolio = {
   // Core property/unit data
   unitDirectory: (body = {}) => fetchAll("unit_directory.json", body),
   propertyDirectory: (body = {}) => fetchAll("property_directory.json", body),
+  // Reports API catalog: POST /property_group_directory.json. One row per
+  // property membership, with property_group_id, property_group_name, property_id.
+  propertyGroupDirectory: (body = {}) => fetchAll("property_group_directory.json", { property_visibility: "all", ...body }),
   ownerDirectory: (body = {}) => fetchAll("owner_directory.json", body),
   tenantDirectory: (body = {}) => fetchAll("tenant_directory.json", body),
   vendorDirectory: (body = {}) => fetchAll("vendor_directory.json", body),

@@ -16,6 +16,7 @@ export const DEFAULT_TEAM_SETTINGS = {
   exclude_evict_from_rent: true,
   commercial_tenant_type: "Commercial",
   commercial_tenant_statuses: ["Current"],
+  commercial_property_group_id: "",
   inspection_name_contains: "building walkthrough, building, common area, walkthrough, walk-through",
   inspection_exclude_names: ["move out", "move-out", "movenout", "move in", "move-in", "turnover"],
   inspection_count_property_level: true,

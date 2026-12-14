@@ -9,7 +9,8 @@ import { delinquencyHistory, occupancyHistory } from "./occupancy-history.js";
 import { getSheetSyncStatus } from "./sheets.js";
 import { funnelStages, showingChartParts } from "./chart-math.js";
 import { DEFAULT_TEAM_SETTINGS } from "./team-settings.js";
-import { addDays, isoDate, isCommercialTenant, vendorLiabilityExempt } from "./team-metrics.js";
+import { addDays, isoDate, vendorLiabilityExempt } from "./team-metrics.js";
+import { commercialTenantRows } from "./commercial-tenants.js";
 const num = (v) => (v == null || isNaN(v) ? 0 : Number(v));
 const round = (v, d = 1) => {
   const f = Math.pow(10, d);
@@ -669,17 +670,10 @@ function computeMoveInWo(range, propertyGroupId = "") {
   }));
 }
 
-function commercialPolicyCount(settings) {
-  const marks = many("SELECT unit_id, property_name, unit_name, tenant_name FROM commercial_units");
-  const rows = many(
-    `SELECT ti.tenant_name, ti.property_name, ti.unit, ti.tenant_type, ti.commercial_lease_type,
-            ti.insurance_expiration, u.unit_type AS unit_directory_type, u.id AS unit_id
-     FROM tenant_insurance ti
-     LEFT JOIN units u ON lower(trim(u.unit_name)) = lower(trim(ti.unit))
-       AND lower(trim(u.property_name)) = lower(trim(ti.property_name))
-     WHERE ti.status = 'Current' AND COALESCE(ti.insurance_expiration,'') != ''`
-  );
-  return rows.filter((row) => isCommercialTenant(row, settings, marks)).length;
+function commercialPolicyCount() {
+  const { group, rows } = commercialTenantRows("");
+  if (!group.found) return null;
+  return rows.filter((row) => String(row.insurance_expiration || "").trim() !== "").length;
 }
 
 function expCounts(table, col, where = "1=1", exclude = "1=1") {
@@ -751,7 +745,7 @@ function buildOperations(range, propertyGroupScope = "configured") {
     owners: expCounts("owner_insurance", "expiration_date"),
   };
   const vendorSettings = { ...DEFAULT_TEAM_SETTINGS, ...settings };
-  insurance.tenants.commercialTracked = commercialPolicyCount(vendorSettings);
+  insurance.tenants.commercialTracked = commercialPolicyCount();
   const allVendors = many("SELECT vendor_name, liability_expires, custom_fields, tags, insurance_exempt, exempt_tag, status FROM vendors WHERE status != 'do_not_use'");
   insurance.vendors = vendorComplianceCounts(allVendors, vendorSettings);
   // Properties with no owner-insurance policy covering them: a policy's

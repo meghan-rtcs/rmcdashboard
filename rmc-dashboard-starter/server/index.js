@@ -477,6 +477,12 @@ app.post("/api/owner/settings", requireSameOrigin, requireOwner, async (req, res
     if (patch.vendor_exempt_tag != null && (typeof patch.vendor_exempt_tag !== "string" || patch.vendor_exempt_tag.trim().length > 80)) {
       return res.status(400).json({ error: "Vendor exempt tag must be 80 characters or fewer." });
     }
+    if (patch.commercial_property_group_id != null) {
+      if (typeof patch.commercial_property_group_id !== "string" || patch.commercial_property_group_id.trim().length > 80) {
+        return res.status(400).json({ error: "Commercial property group id must be 80 characters or fewer." });
+      }
+      patch.commercial_property_group_id = patch.commercial_property_group_id.trim();
+    }
     if (patch.rent_charge_lookback_months != null) {
       const months = Number(patch.rent_charge_lookback_months);
       if (!Number.isInteger(months) || months < 1 || months > 120) return res.status(400).json({ error: "Rent charge lookback must be 1 to 120 months." });

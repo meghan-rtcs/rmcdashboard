@@ -7,9 +7,10 @@ import { query, queryOne, run } from "./db.js";
 import { DEFAULT_TEAM_SETTINGS, REQUIRED_KPI_DEFAULTS } from "./team-settings.js";
 import {
   assigneeMatches, average, completionStat, countableVacancyDays, formatMoney, inspectionCountsAsBuilding,
-  inspectionCredit, inspectionIsCompleted, insuranceBucket, insuranceRate, isoDate, isCommercialTenant,
+  inspectionCredit, inspectionIsCompleted, insuranceBucket, insuranceRate, isoDate,
   labelsMatch, statusListed, summarizeRentCharges, vacancyGap, vendorInsuranceSummary, workOrderDays,
 } from "./team-metrics.js";
+import { commercialTenantRows, insuranceTenantRows } from "./commercial-tenants.js";
 
 const num = (v) => (v == null || isNaN(v) ? 0 : Number(v));
 const round = (v, d = 1) => {
@@ -814,28 +815,17 @@ function kpiVendorIns(settings) {
   };
 }
 
-function commercialMarks() {
-  return many("SELECT unit_id, property_name, unit_name, tenant_name FROM commercial_units");
+function tenantIdentity(row) {
+  return [row.property_id, row.unit_id, row.unit, row.tenant_name, row.primary_tenant, row.status].join("\u0001");
 }
 
 function tenantRows(scope, settings, { commercial = false } = {}) {
-  const group = selectedGroupClause("p", scope.id);
-  const statuses = commercial ? (settings.commercial_tenant_statuses || ["Current"]) : ["Current"];
-  const marks = commercialMarks();
-  const rows = many(
-    `SELECT ti.tenant_name, ti.property_name, ti.unit, ti.tenant_type, ti.commercial_lease_type, ti.status,
-            ti.insurance_company, ti.insurance_expiration, u.unit_type AS unit_directory_type, u.id AS unit_id
-     FROM tenant_insurance ti
-     LEFT JOIN units u ON lower(trim(u.unit_name)) = lower(trim(ti.unit))
-       AND lower(trim(u.property_name)) = lower(trim(ti.property_name))
-     LEFT JOIN properties p ON lower(trim(p.property_name)) = lower(trim(ti.property_name))
-     WHERE 1=1${group.sql}`,
-    group.params
-  );
-  return rows.filter((row) => {
-    if (!statusListed(row.status, statuses)) return false;
-    const isCommercial = isCommercialTenant(row, settings, marks);
-    return commercial ? isCommercial : !isCommercial;
+  const { group, rows } = commercialTenantRows(scope.id || "", settings);
+  if (commercial) return group.found ? rows : [];
+  const commercialIds = new Set(rows.map(tenantIdentity));
+  return insuranceTenantRows(scope.id || "").filter((row) => {
+    if (!statusListed(row.status, ["Current"])) return false;
+    return !commercialIds.has(tenantIdentity(row));
   });
 }
 
@@ -849,8 +839,10 @@ function kpiRentersIns(scope, settings) {
 }
 
 function kpiCommercialIns(scope, settings) {
+  const { group, rows } = commercialTenantRows(scope.id || "", settings);
+  if (!group.found) return { value: null, detail: null };
   const asOf = new Date().toISOString().slice(0, 10);
-  const summary = insuranceRate(tenantRows(scope, settings, { commercial: true }), asOf);
+  const summary = insuranceRate(rows, asOf);
   return {
     value: summary.value,
     detail: summary.current + " current · " + summary.expired + " expired · " + summary.none + " none",
