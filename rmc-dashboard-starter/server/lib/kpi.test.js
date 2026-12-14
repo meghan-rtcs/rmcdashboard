@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { scoreTier, quarterBounds, incentiveShares } from "./kpi.js";
-import { computeTeamQuarter, currentQuarter, getTeamDrilldown, getTeamQuarter, seedKpiConfig, snapshotQuarter } from "./kpi.js";
-import { vendorIsExempt } from "./aggregator.js";
+import { catchUpEndedQuarter, computeTeamQuarter, currentQuarter, getTeamDrilldown, getTeamQuarter, mostRecentEndedQuarter, quarterLastDay, seedKpiConfig, snapshotQuarter } from "./kpi.js";
+import { classifyVendorLiability, vendorComplianceCounts, vendorIsExempt } from "./aggregator.js";
 import { getDb, queryOne, run } from "./db.js";
 import { observeNonRevenue, propertyGroupValues } from "./sync.js";
 import { DEFAULT_TEAM_SETTINGS, REQUIRED_KPI_DEFAULTS } from "./team-settings.js";
-import { completionStat, inspectionIsCompleted, mapChargeDetailRow, mapInspectionDetailRow, vacancyGap } from "./team-metrics.js";
+import { completionStat, inspectionCountsAsBuilding, inspectionIsCompleted, mapChargeDetailRow, mapInspectionDetailRow, vacancyGap, vendorInsuranceSummary } from "./team-metrics.js";
 
 test("lower-is-better delinquency thresholds award the highest met tier", () => {
   const tiers = Object.fromEntries(Object.entries(REQUIRED_KPI_DEFAULTS.bk_delinquent_rent)
@@ -24,6 +24,11 @@ test("inspection and program defaults match the approved values", () => {
   assert.deepEqual(DEFAULT_TEAM_SETTINGS.tier_payouts, { good: 0.5, better: 0.75, best: 1 });
   assert.equal(DEFAULT_TEAM_SETTINGS.quarterly_incentive, 1000);
   assert.equal(DEFAULT_TEAM_SETTINGS.discretionary_questions.length, 7);
+  assert.match(DEFAULT_TEAM_SETTINGS.inspection_name_contains, /building walkthrough/);
+  assert.match(DEFAULT_TEAM_SETTINGS.inspection_name_contains, /common area/);
+  assert.match(DEFAULT_TEAM_SETTINGS.inspection_name_contains, /walk-through/);
+  assert.equal(DEFAULT_TEAM_SETTINGS.inspection_count_property_level, true);
+  assert.ok(DEFAULT_TEAM_SETTINGS.inspection_exclude_names.includes("turnover"));
 });
 
 test("quarter boundaries are calendar-aligned for retroactive Q1–Q3 scoring", () => {
@@ -243,6 +248,33 @@ test("an inspection is completed from inspected_on or a normalized status, and o
   assert.equal(mapInspectionDetailRow({ inspection_status: "SIGNED", inspected_on: "2020-02-02", inspection_name: "Building Walkthrough" }, 4).status, "SIGNED");
   assert.equal(mapInspectionDetailRow({ status: "Done", inspection_status: "NEW" }).status, "Done");
   assert.equal(mapInspectionDetailRow({}, 3).inspection_id, "ins-3");
+  const mapped = mapInspectionDetailRow({
+    inspection_name: "914 Wisconsin St",
+    template_name: "Common area inspection",
+    template_id: 44,
+    unit_id: "",
+    inspection_date: "2026-11-25",
+    marked_done_on: "2026-11-25",
+  }, 1);
+  assert.equal(mapped.template_name, "Common area inspection");
+  assert.equal(mapped.template_id, "44");
+  assert.equal(mapped.unit_id, "");
+  assert.equal(mapped.inspected_on, "2026-11-25");
+  const rule = {
+    keywords: DEFAULT_TEAM_SETTINGS.inspection_name_contains,
+    excludeNames: DEFAULT_TEAM_SETTINGS.inspection_exclude_names,
+    countPropertyLevel: true,
+  };
+  assert.equal(inspectionCountsAsBuilding({ inspection_name: "914 Wisconsin St", unit: "", unit_id: "" }, rule), true);
+  assert.equal(inspectionCountsAsBuilding({ inspection_name: "Unit Turnover", unit: "4", unit_id: "u4" }, rule), false);
+  assert.equal(inspectionCountsAsBuilding({ inspection_name: "1223 movenout", unit: "", unit_id: "" }, rule), false);
+  assert.equal(inspectionCountsAsBuilding({ inspection_name: "Move in", unit: "2", unit_id: "u2" }, rule), false);
+  assert.equal(inspectionCountsAsBuilding({
+    inspection_name: "4B", unit: "4B", unit_id: "u4", template_name: "Common area inspection",
+  }, rule), true);
+  assert.equal(inspectionCountsAsBuilding({
+    inspection_name: "Building Walkthrough", unit: "1", unit_id: "u1",
+  }, rule), true);
 });
 
 test("building inspections score the selected quarter as a percent of portfolio units", () => {
@@ -332,6 +364,77 @@ test("inspected_on completes a walkthrough when marked_done_on is blank and the 
   assert.equal(later.detail, "1 of 8 units");
 });
 
+test("property-level inspections count without a walkthrough name, and move-out names do not", () => {
+  getDb();
+  unscoped();
+  for (const table of ["inspections", "units", "properties"]) run("DELETE FROM " + table);
+  const q4 = [
+    ["511-515 Vallejo St", "NEW", ""],
+    ["517-521 Vallejo St", "IN PROGRESS", ""],
+    ["Baker / Grove St", "NEW", ""],
+    ["1665 Golden Gate Ave", "IN PROGRESS", ""],
+    ["914 Wisconsin St", "DONE", "2026-11-25"],
+    ["1170 Guerrero St", "IN PROGRESS", ""],
+    ["Sanchez/Elizabeth", "DONE", "2026-12-11"],
+    ["179-189 Castro St", "DONE", "2026-12-11"],
+    ["2852 California St", "IN PROGRESS", ""],
+    ["4069-4071 24th St", "IN PROGRESS", ""],
+    ["315-319 Guerrero St", "DONE", "2026-12-11"],
+    ["50-60 Camp St", "DONE", "2026-12-11"],
+    ["3178 16th St", "DONE", "2026-12-09"],
+    ["Grant/Greenwich St", "DONE", "2026-11-04"],
+    ["2300 Buchanan St", "DONE", "2026-11-03"],
+    ["354 11th Ave", "DONE", "2026-10-09"],
+    ["463 25th Ave", "DONE", "2026-10-12"],
+    ["234 26th Ave", "DONE", "2026-12-03"],
+    ["120 Parker Avenue", "DONE", "2026-10-21"],
+  ];
+  run("INSERT INTO properties (id, property_name, unit_count) VALUES " + q4.map((_, i) => `('p${i}','${q4[i][0].replace(/'/g, "''")}',1)`).join(","));
+  run("INSERT INTO units (id, property_id, property_name, unit_name, rentable) VALUES " + q4.map((row, i) => `('u${i}','p${i}','${row[0].replace(/'/g, "''")}','1','Yes')`).join(","));
+  run("INSERT INTO inspections (inspection_id, inspection_name, property_name, property_id, unit, unit_id, template_name, template_id, status, marked_done_on) VALUES " +
+    q4.map((row, i) => `('q${i}','${row[0].replace(/'/g, "''")}','${row[0].replace(/'/g, "''")}','p${i}','','','','','${row[1]}','${row[2]}')`).join(","));
+  run(`INSERT INTO inspections (inspection_id, inspection_name, property_name, property_id, unit, unit_id, template_name, status, marked_done_on) VALUES
+    ('turn','Unit Turnover','914 Wisconsin St','p4','2','u-turn','','DONE','2026-11-01'),
+    ('common','4B','4069-4071 24th St','p9','4B','u-common','Common area inspection','DONE','2026-11-02')`);
+  run("DELETE FROM app_state WHERE key = 'inspection_building_rule_v1'");
+  run(`INSERT INTO team_settings (key, value, updated_at) VALUES ('inspection_name_contains', ?, 'now')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [JSON.stringify("building walkthrough")]);
+  seedKpiConfig();
+  assert.equal(JSON.parse(queryOne("SELECT value FROM team_settings WHERE key = 'inspection_name_contains'").value),
+    DEFAULT_TEAM_SETTINGS.inspection_name_contains);
+  const drill = getTeamDrilldown("team_pm_inspections", "2026-Q4");
+  const names = drill.rows.map((row) => row.property_name).sort();
+  assert.equal(names.filter((name) => q4.some((row) => row[0] === name && row[1] === "DONE")).length, 12);
+  assert.equal(q4.filter((row) => row[1] === "DONE").length, 12);
+  assert.ok(!names.includes("511-515 Vallejo St"));
+  assert.ok(names.includes("914 Wisconsin St"));
+  assert.ok(names.includes("4069-4071 24th St"));
+  assert.equal(drill.rows.find((row) => row.property_name === "4069-4071 24th St").unit_count, 1);
+});
+
+test("quarter catch-up locks only the latest ended quarter on or after 2026-12-31", () => {
+  getDb();
+  assert.equal(mostRecentEndedQuarter(new Date("2026-12-14T18:00:00Z")), "2026-Q3");
+  assert.equal(quarterLastDay("2026-Q3"), "2026-09-30");
+  assert.equal(quarterLastDay("2026-Q4"), "2026-12-31");
+  run("DELETE FROM quarter_results");
+  const during = catchUpEndedQuarter(new Date("2026-12-14T18:00:00Z"));
+  assert.equal(during.locked, false);
+  assert.equal(during.quarter, "2026-Q3");
+  assert.equal(during.reason, "before-cutoff");
+  assert.equal(queryOne("SELECT COUNT(*) c FROM quarter_results").c, 0);
+  const lastDay = catchUpEndedQuarter(new Date("2026-12-31T23:50:00Z"));
+  assert.equal(lastDay.locked, false);
+  assert.equal(lastDay.quarter, "2026-Q3");
+  const locked = catchUpEndedQuarter(new Date("2027-01-01T08:00:00Z"));
+  assert.equal(locked.locked, true);
+  assert.equal(locked.quarter, "2026-Q4");
+  const again = catchUpEndedQuarter(new Date("2027-01-15T08:00:00Z"));
+  assert.equal(again.locked, false);
+  assert.equal(again.reason, "exists");
+  assert.equal(queryOne("SELECT COUNT(*) c FROM quarter_results").c, 1);
+});
+
 test("vendor exempt tag is removed from the in-scope insurance count", () => {
   getDb();
   unscoped();
@@ -351,6 +454,23 @@ test("vendor exempt tag is removed from the in-scope insurance count", () => {
   const drill = getTeamDrilldown("team_bk_vendor_ins", currentQuarter());
   assert.deepEqual(drill.rows.map((row) => row.vendor_name).sort(), ["Current", "Expired"]);
   assert.match(drill.title, /2 in scope/);
+  const now = new Date();
+  const vendors = [
+    { vendor_name: "Tagged", liability_expires: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10), status: "active", tags: "No Insurance Needed", insurance_exempt: 0, exempt_tag: "", custom_fields: "{}" },
+    { vendor_name: "Flagged", liability_expires: new Date(Date.now() - 86400000).toISOString().slice(0, 10), status: "active", tags: "", insurance_exempt: 1, exempt_tag: "No Insurance Needed", custom_fields: "{}" },
+    { vendor_name: "Current", liability_expires: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10), status: "active", tags: "", insurance_exempt: 0, exempt_tag: "", custom_fields: "{}" },
+    { vendor_name: "Expired", liability_expires: new Date(Date.now() - 86400000).toISOString().slice(0, 10), status: "active", tags: "", insurance_exempt: 0, exempt_tag: "", custom_fields: "{}" },
+    { vendor_name: "Hidden", liability_expires: new Date(Date.now() - 86400000).toISOString().slice(0, 10), status: "do_not_use", tags: "No Insurance Needed", insurance_exempt: 1, exempt_tag: "No Insurance Needed", custom_fields: "{}" },
+  ];
+  const summary = vendorInsuranceSummary(vendors, DEFAULT_TEAM_SETTINGS, now);
+  const ops = vendorComplianceCounts(vendors, DEFAULT_TEAM_SETTINGS, now);
+  assert.equal(ops.exempt, summary.exempt);
+  assert.equal(ops.inScope, summary.inScope);
+  assert.equal(ops.exempt, 2);
+  assert.equal(ops.inScope, 2);
+  assert.equal(ops.tracked + ops.missing, ops.inScope);
+  const today = new Date().toISOString().slice(0, 10);
+  assert.notEqual(classifyVendorLiability({ liability_expires: today, status: "active", tags: "", insurance_exempt: 0, custom_fields: "{}" }, DEFAULT_TEAM_SETTINGS, now), "expired");
 });
 
 test("commercial tenant insurance scores in the bookkeeping rollup and expired policies are not covered", () => {

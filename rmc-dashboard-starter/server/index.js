@@ -467,7 +467,7 @@ app.post("/api/owner/settings", requireSameOrigin, requireOwner, async (req, res
     const listSetting = (value) => Array.isArray(value)
       ? value.map((item) => String(item).trim()).filter(Boolean)
       : String(value || "").split(",").map((item) => item.trim()).filter(Boolean);
-    for (const key of ["rent_gl_accounts", "delinquency_current_statuses", "commercial_tenant_statuses", "inspection_completed_statuses", "inspection_excluded_statuses"]) {
+    for (const key of ["rent_gl_accounts", "delinquency_current_statuses", "commercial_tenant_statuses", "inspection_completed_statuses", "inspection_excluded_statuses", "inspection_exclude_names"]) {
       if (patch[key] != null) patch[key] = listSetting(patch[key]);
     }
     if (patch.rent_gl_accounts && !patch.rent_gl_accounts.length) return res.status(400).json({ error: "At least one rent GL account is required." });
@@ -482,7 +482,7 @@ app.post("/api/owner/settings", requireSameOrigin, requireOwner, async (req, res
       if (!Number.isInteger(months) || months < 1 || months > 120) return res.status(400).json({ error: "Rent charge lookback must be 1 to 120 months." });
       patch.rent_charge_lookback_months = months;
     }
-    for (const key of ["exclude_evict_from_rent", "inspection_include_non_revenue"]) {
+    for (const key of ["exclude_evict_from_rent", "inspection_include_non_revenue", "inspection_count_property_level"]) {
       if (patch[key] != null) patch[key] = !!patch[key];
     }
     const settings = updateTeamSettings(patch);

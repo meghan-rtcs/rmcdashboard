@@ -1,6 +1,6 @@
 # RMC Dashboard — Metric Mapping
 
-Every metric from the Limehouse dashboard, mapped to its AppFolio data source and SQL calculation.
+Every metric from the prior dashboard, mapped to its AppFolio data source and SQL calculation.
 Use this as the blueprint for the aggregator.
 
 ## Branding
@@ -14,7 +14,7 @@ Use this as the blueprint for the aggregator.
 
 ## OCCUPANCY SECTION
 
-| Metric | Limehouse Source | RMC: AF Table | SQL |
+| Metric | Prior source | RMC: AF Table | SQL |
 |---|---|---|---|
 | Occupancy Rate | Buildium leases | `units` | `SELECT COUNT(CASE WHEN occupancy_status IN ('Occupied','Current') THEN 1 END) * 100.0 / COUNT(*) FROM units` |
 | Total Units | Buildium properties | `units` | `SELECT COUNT(*) FROM units` |
@@ -26,7 +26,7 @@ Use this as the blueprint for the aggregator.
 
 ## LEASING SECTION
 
-| Metric | Limehouse Source | RMC: AF Table | SQL |
+| Metric | Prior source | RMC: AF Table | SQL |
 |---|---|---|---|
 | Renewal Rate | Buildium + LS | `renewals` | `SELECT COUNT(CASE WHEN renewal_status='Renewed' THEN 1 END) * 100.0 / COUNT(*) FROM renewals WHERE lease_end >= date('now','-12 months')` |
 | MTM Leases | Buildium | `renewals` or `units` | Count where renewal_status='Month To Month' or lease_to is past with no move_out |
@@ -54,7 +54,7 @@ Use this as the blueprint for the aggregator.
 
 ## FINANCIALS
 
-| Metric | Limehouse Source | RMC: AF Endpoint | Notes |
+| Metric | Prior source | RMC: AF Endpoint | Notes |
 |---|---|---|---|
 | Gross Income (YTD) | Buildium GL | `income_statement.json` | Sum of income account MTD/YTD |
 | Net Income (YTD) | Buildium GL | `income_statement.json` | Income minus expenses |

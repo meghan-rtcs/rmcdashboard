@@ -1,0 +1,270 @@
+{
+ "headers": [
+  "1014-1024 Valencia Street - 1014-1024 Valencia Street San Francisco, CA 94110",
+  "1062 Folsom Street - 1062 Folsom Street San Francisco, CA 94103",
+  "1102-1110 Valencia Street - 1102-1110 Valencia Street San Francisco, CA 94110",
+  "1234-1244 Castro Street - 1234-1244 Castro Street San Francisco, CA 94114",
+  "1249-1251 Broadway / 1150 Paloma Avenue - 1249-1251 Broadway / 1150 Paloma Avenue Burlingame, CA 94010",
+  "1706 Steiner Street - 1706 Steiner Street San Francisco, CA 94115",
+  "18-22 Boardman",
+  "1844-1862 Divisadero Street - 1844-1862 Divisadero Street San Francisco, CA 94115",
+  "1895 Lombard Street - 1895 Lombard Street San Francisco, CA 94123",
+  "201-207 Sanchez Street & 2195-2199 Market Street - 201-207 Sanchez Street & 2195-2199 Market Street San Francisco, CA 94114",
+  "2166 Market Street - 2166 Market Street San Francisco, CA 94114",
+  "2266 Union Street - 2266 Union Street San Francisco, CA 94123",
+  "2801 and 2835 Geary Blvd",
+  "3111 24th Street - 3111 24th Street San Francisco, CA 94110",
+  "3174-78 16th Street - 3178 16th Street #1 San Francisco, CA 94110",
+  "3282-3296 22nd Street - 3282-3296 22nd Street - 3282 22nd Street San Francisco, CA 94110",
+  "3801-3813 24th St., 1210 Church St. - 3801-3813 24th St., 1210 Church St. San Francisco, CA 94114",
+  "3980-3986 24th Street - 3980-3986 24th Street San Francisco, CA 94114",
+  "4069-4071 24th Street - 4069-4071 24th Street San Francisco, CA 94114",
+  "530 Castro Street 94114",
+  "605-611 Haight Street - 605-611 Haight Street San Francisco, CA 94117",
+  "912-916 Clement Street - 912-916 Clement Street San Francisco, CA 94118",
+  "Grant/Greenwich Streets - Grant/Greenwich Streets San Francisco, CA 94133",
+  "Church and Cesar Chavez"
+ ],
+ "units": [
+  {
+   "property": "1014-1024 Valencia Street - 1014-1024 Valencia Street San Francisco, CA 94110",
+   "unit": "1018 Valencia Street",
+   "tenant": "Art class with Anna, LLC"
+  },
+  {
+   "property": "1014-1024 Valencia Street - 1014-1024 Valencia Street San Francisco, CA 94110",
+   "unit": "1020 Valencia Street",
+   "tenant": "Taquerías El Farolito Inc."
+  },
+  {
+   "property": "1062 Folsom Street - 1062 Folsom Street San Francisco, CA 94103",
+   "unit": "1062 Folsom Street 2nd Floor",
+   "tenant": "VACANT"
+  },
+  {
+   "property": "1062 Folsom Street - 1062 Folsom Street San Francisco, CA 94103",
+   "unit": "1062 Folsom Street",
+   "tenant": "Extreme Pizza"
+  },
+  {
+   "property": "1102-1110 Valencia Street - 1102-1110 Valencia Street San Francisco, CA 94110",
+   "unit": "1108 Valencia Street",
+   "tenant": "VACANT"
+  },
+  {
+   "property": "1102-1110 Valencia Street - 1102-1110 Valencia Street San Francisco, CA 94110",
+   "unit": "1102 Valencia Street",
+   "tenant": "The Pawfice"
+  },
+  {
+   "property": "1234-1244 Castro Street - 1234-1244 Castro Street San Francisco, CA 94114",
+   "unit": "1234 Castro Street",
+   "tenant": "Real Management Company-T"
+  },
+  {
+   "property": "1249-1251 Broadway / 1150 Paloma Avenue - 1249-1251 Broadway / 1150 Paloma Avenue Burlingame, CA 94010",
+   "unit": "1249 Broadway",
+   "tenant": "Chic Beauty Salon, dba Azita Fatemi"
+  },
+  {
+   "property": "1249-1251 Broadway / 1150 Paloma Avenue - 1249-1251 Broadway / 1150 Paloma Avenue Burlingame, CA 94010",
+   "unit": "1150 Paloma Avenue",
+   "tenant": "Shabu Club Burlingame, LLC"
+  },
+  {
+   "property": "1249-1251 Broadway / 1150 Paloma Avenue - 1249-1251 Broadway / 1150 Paloma Avenue Burlingame, CA 94010",
+   "unit": "1251 Broadway",
+   "tenant": "Momo Nepalese"
+  },
+  {
+   "property": "1706 Steiner Street - 1706 Steiner Street San Francisco, CA 94115",
+   "unit": "1706 Steiner Street Commercial",
+   "tenant": "Tiffany Ngo"
+  },
+  {
+   "property": "18-22 Boardman",
+   "unit": "18 Boardman",
+   "tenant": "Dinosaur Sandwiches"
+  },
+  {
+   "property": "1844-1862 Divisadero Street - 1844-1862 Divisadero Street San Francisco, CA 94115",
+   "unit": "1844 Divisadero Street",
+   "tenant": "Accuvision"
+  },
+  {
+   "property": "1844-1862 Divisadero Street - 1844-1862 Divisadero Street San Francisco, CA 94115",
+   "unit": "1858 Divisadero Street",
+   "tenant": "Divisadero Nails"
+  },
+  {
+   "property": "1844-1862 Divisadero Street - 1844-1862 Divisadero Street San Francisco, CA 94115",
+   "unit": "1854 Divisadero Street",
+   "tenant": "The Fishbowl"
+  },
+  {
+   "property": "1844-1862 Divisadero Street - 1844-1862 Divisadero Street San Francisco, CA 94115",
+   "unit": "1862 Divisadero Street",
+   "tenant": "Presidio Pizza"
+  },
+  {
+   "property": "1895 Lombard Street - 1895 Lombard Street San Francisco, CA 94123",
+   "unit": "1897 Lombard Street",
+   "tenant": "Albertino Market"
+  },
+  {
+   "property": "1895 Lombard Street - 1895 Lombard Street San Francisco, CA 94123",
+   "unit": "Billboard",
+   "tenant": "Diverse Media"
+  },
+  {
+   "property": "201-207 Sanchez Street & 2195-2199 Market Street - 201-207 Sanchez Street & 2195-2199 Market Street San Francisco, CA 94114",
+   "unit": "207A Sanchez Street",
+   "tenant": "David Olem"
+  },
+  {
+   "property": "201-207 Sanchez Street & 2195-2199 Market Street - 201-207 Sanchez Street & 2195-2199 Market Street San Francisco, CA 94114",
+   "unit": "201 Sanchez Street",
+   "tenant": "Landon F. Zaki"
+  },
+  {
+   "property": "201-207 Sanchez Street & 2195-2199 Market Street - 201-207 Sanchez Street & 2195-2199 Market Street San Francisco, CA 94114",
+   "unit": "207 Sanchez Street",
+   "tenant": "Phung Nguyen"
+  },
+  {
+   "property": "201-207 Sanchez Street & 2195-2199 Market Street - 201-207 Sanchez Street & 2195-2199 Market Street San Francisco, CA 94114",
+   "unit": "2199 Market Street",
+   "tenant": "Damian K. Nazzal"
+  },
+  {
+   "property": "2166 Market Street - 2166 Market Street San Francisco, CA 94114",
+   "unit": "2166 Market Street",
+   "tenant": "The Academy SF"
+  },
+  {
+   "property": "2266 Union Street - 2266 Union Street San Francisco, CA 94123",
+   "unit": "2266 Union Street Front",
+   "tenant": "Lauren Sinclair"
+  },
+  {
+   "property": "2266 Union Street - 2266 Union Street San Francisco, CA 94123",
+   "unit": "2266 Union Street Rear",
+   "tenant": "Iana Zorina"
+  },
+  {
+   "property": "2801 and 2835 Geary Blvd",
+   "unit": "2801 Geary Blvd",
+   "tenant": "Family Billiards"
+  },
+  {
+   "property": "2801 and 2835 Geary Blvd",
+   "unit": "2835 Geary Blvd",
+   "tenant": "Pig and Whistle"
+  },
+  {
+   "property": "3111 24th Street - 3111 24th Street San Francisco, CA 94110",
+   "unit": "Commercial",
+   "tenant": "Shree Panch LLC"
+  },
+  {
+   "property": "3174-78 16th Street - 3178 16th Street #1 San Francisco, CA 94110",
+   "unit": "3174 16th Street",
+   "tenant": "ABVSF LLC"
+  },
+  {
+   "property": "3282-3296 22nd Street - 3282-3296 22nd Street - 3282 22nd Street San Francisco, CA 94110",
+   "unit": "3282 22nd Street",
+   "tenant": "VACANT"
+  },
+  {
+   "property": "3282-3296 22nd Street - 3282-3296 22nd Street - 3282 22nd Street San Francisco, CA 94110",
+   "unit": "3296 22nd Street",
+   "tenant": "Boogaloos"
+  },
+  {
+   "property": "3282-3296 22nd Street - 3282-3296 22nd Street - 3282 22nd Street San Francisco, CA 94110",
+   "unit": "3286 22nd Street",
+   "tenant": "Latin American Club"
+  },
+  {
+   "property": "3282-3296 22nd Street - 3282-3296 22nd Street - 3282 22nd Street San Francisco, CA 94110",
+   "unit": "3292 22nd Street",
+   "tenant": "Scrap and Sip"
+  },
+  {
+   "property": "3282-3296 22nd Street - 3282-3296 22nd Street - 3282 22nd Street San Francisco, CA 94110",
+   "unit": "3290 22nd Street",
+   "tenant": "Black and Blue Tattoo, LLC"
+  },
+  {
+   "property": "3801-3813 24th St., 1210 Church St. - 3801-3813 24th St., 1210 Church St. San Francisco, CA 94114",
+   "unit": "3807 24th St.",
+   "tenant": "Shufat Market"
+  },
+  {
+   "property": "3801-3813 24th St., 1210 Church St. - 3801-3813 24th St., 1210 Church St. San Francisco, CA 94114",
+   "unit": "3813 24th St.",
+   "tenant": "Mathnasium - The Math Learning Center"
+  },
+  {
+   "property": "3801-3813 24th St., 1210 Church St. - 3801-3813 24th St., 1210 Church St. San Francisco, CA 94114",
+   "unit": "3801 24th St.",
+   "tenant": "Happy Donuts"
+  },
+  {
+   "property": "3980-3986 24th Street - 3980-3986 24th Street San Francisco, CA 94114",
+   "unit": "3982 24th Street",
+   "tenant": "Annville Inc. DBA Just for Fun and Scribbledoodles and Art's Sake"
+  },
+  {
+   "property": "4069-4071 24th Street - 4069-4071 24th Street San Francisco, CA 94114",
+   "unit": "4071 24th Street",
+   "tenant": "Kristen Pena Interiors"
+  },
+  {
+   "property": "4069-4071 24th Street - 4069-4071 24th Street San Francisco, CA 94114",
+   "unit": "4069 24th Street",
+   "tenant": "Chocolate Covered"
+  },
+  {
+   "property": "530 Castro Street 94114",
+   "unit": "530 Castro",
+   "tenant": "VACANT"
+  },
+  {
+   "property": "605-611 Haight Street - 605-611 Haight Street San Francisco, CA 94117",
+   "unit": "607A Haight Street",
+   "tenant": "Conduit Inteligence"
+  },
+  {
+   "property": "912-916 Clement Street - 912-916 Clement Street San Francisco, CA 94118",
+   "unit": "916 Clement Street",
+   "tenant": "Wang Qi Art Institute"
+  },
+  {
+   "property": "912-916 Clement Street - 912-916 Clement Street San Francisco, CA 94118",
+   "unit": "912 Clement Street",
+   "tenant": "Clement Tax Service"
+  },
+  {
+   "property": "912-916 Clement Street - 912-916 Clement Street San Francisco, CA 94118",
+   "unit": "914 Clement Street",
+   "tenant": "Y & Y Vietnamese Restaurant, Inc."
+  },
+  {
+   "property": "Grant/Greenwich Streets - Grant/Greenwich Streets San Francisco, CA 94133",
+   "unit": "501 Greenwich Street",
+   "tenant": "VACANT"
+  },
+  {
+   "property": "Church and Cesar Chavez",
+   "unit": "1451 Chrurch Street",
+   "tenant": "Noe Valley Pet - Dog In the City"
+  },
+  {
+   "property": "Church and Cesar Chavez",
+   "unit": "3885A Cesar Chavez",
+   "tenant": "Omnivore Books"
+  }
+ ]
+}

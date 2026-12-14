@@ -1,8 +1,9 @@
 // ── AppFolio → SQLite sync ───────────────────────────────────────────────────
 import { appfolio } from "./appfolio.js";
 import { getDb, clearTable, upsertMany, run, queryOne } from "./db.js";
-import { countActiveProspects, daysAgoIso } from "./aggregator.js";
-import { recordOccupancyMonth } from "./occupancy-history.js";
+import { buildDelinquencyAging, countActiveProspects, daysAgoIso } from "./aggregator.js";
+import { catchUpEndedQuarter } from "./kpi.js";
+import { recordDelinquencyMonth, recordOccupancyMonth } from "./occupancy-history.js";
 import { DEFAULT_TEAM_SETTINGS } from "./team-settings.js";
 import { addDays, applyVendorTagExemption, mapChargeDetailRow, mapInspectionDetailRow, nonRevenueDates } from "./team-metrics.js";
 
@@ -90,12 +91,23 @@ export function propertyGroupValues(record) {
   });
 }
 
-// Inquiry received dates are kept as the calendar date on the report value.
-// A timezone suffix is not converted; last activity and latest interest are
-// separate fields and are not treated as the inquiry date.
+const PACIFIC_DAY = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Los_Angeles",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+// Bare calendar dates stay as written. A timestamp with Z or a numeric offset
+// is the Pacific calendar date. Last activity is converted the same way and
+// is not substituted for a missing inquiry date.
 export function reportCalendarDate(value) {
   const s = String(value ?? "").trim();
   if (!s) return "";
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const parsed = new Date(s);
+    if (!Number.isNaN(parsed.getTime())) return PACIFIC_DAY.format(parsed);
+  }
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
   const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(s);
@@ -475,7 +487,7 @@ export async function syncAll() {
       property_id: r.property_id ? String(r.property_id) : "",
       unit: r.unit || "", unit_id: r.unit_id ? String(r.unit_id) : "",
       applicant_name: r.applicant_name || r.applicants || r.name || "",
-      received_date: (r.received || r.received_date || r.received_on || "").slice(0, 10),
+      received_date: reportCalendarDate(r.received || r.received_date || r.received_on),
       status: r.status || r.application_status || "",
       decision_date: r.decision_date || r.decision_made_at || "",
       synced_at,
@@ -776,7 +788,7 @@ export async function syncAll() {
     clearTable("inspections");
     const mapped = rows.map((r, i) => ({ ...mapInspectionDetailRow(r, i), synced_at }));
     const cols = ["inspection_id","inspection_name","property_name","property_id","unit","unit_id",
-      "status","inspected_on","marked_done_on","marked_done_by","created_on","synced_at"];
+      "template_name","template_id","status","inspected_on","marked_done_on","marked_done_by","created_on","synced_at"];
     if (mapped.length) upsertMany("inspections", mapped, cols);
     totalRecords += mapped.length;
     console.log(`[sync] Inspections: ${mapped.length} rows`);
@@ -795,6 +807,17 @@ export async function syncAll() {
   // Only capture fresh occupancy when both source reports succeeded.
   if (!errors.some(e => e.startsWith("rent_roll:") || e.startsWith("unit_directory:"))) {
     recordOccupancyMonth(synced_at);
+  }
+  if (!errors.some(e => e.startsWith("delinquency:"))) {
+    recordDelinquencyMonth(synced_at, buildDelinquencyAging().total);
+  }
+  try {
+    const caught = catchUpEndedQuarter(new Date());
+    if (caught.locked) console.log(`[sync] Locked quarter ${caught.quarter}`);
+    else if (caught.error) errors.push(`quarter_snapshot: ${caught.error}`);
+  } catch (e) {
+    errors.push(`quarter_snapshot: ${e.message}`);
+    console.error("[sync]", e.message);
   }
 
   // ── Sync log ────────────────────────────────────────────────────────────

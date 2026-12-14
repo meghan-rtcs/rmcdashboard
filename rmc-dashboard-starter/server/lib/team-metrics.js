@@ -162,6 +162,12 @@ function firstText(row, keys) {
 // `inspection_status` is the documented filter name. The response column list
 // for inspection_detail is not published in that catalog (responseColumns is
 // empty), so this is a fallback for a row that uses the filter name as its key.
+function idText(value) {
+  if (value == null) return "";
+  const text = String(value).trim();
+  return text;
+}
+
 export function mapInspectionDetailRow(row, index = 0) {
   const source = row || {};
   const id = source.inspection_id != null ? String(source.inspection_id).trim() : "";
@@ -170,14 +176,66 @@ export function mapInspectionDetailRow(row, index = 0) {
     inspection_name: firstText(source, ["inspection_name"]),
     property_name: firstText(source, ["property_name"]),
     property_id: source.property_id != null && String(source.property_id).trim() !== "" ? String(source.property_id) : "",
-    unit: firstText(source, ["unit"]),
-    unit_id: source.unit_id != null && String(source.unit_id).trim() !== "" ? String(source.unit_id) : "",
+    unit: firstText(source, ["unit", "unit_name"]),
+    unit_id: idText(source.unit_id),
+    template_name: firstText(source, ["template_name", "inspection_template_name"]),
+    template_id: idText(source.template_id) || firstText(source, ["inspection_template_id"]),
     status: firstText(source, ["status", "inspection_status"]),
-    inspected_on: firstText(source, ["inspected_on"]),
+    inspected_on: firstText(source, ["inspected_on", "inspection_date"]),
     marked_done_on: firstText(source, ["marked_done_on"]),
     marked_done_by: firstText(source, ["marked_done_by"]),
     created_on: firstText(source, ["created_on"]),
   };
+}
+
+export function inspectionPhraseList(value) {
+  const raw = Array.isArray(value) ? value : String(value ?? "").split(",");
+  return raw.map((item) => String(item || "").trim().toLowerCase()).filter(Boolean);
+}
+
+export function inspectionSearchText(row) {
+  return [row?.inspection_name, row?.template_name].filter(Boolean).join(" ").toLowerCase();
+}
+
+export function inspectionNameExcluded(row, excludeNames) {
+  const text = inspectionSearchText(row);
+  const compact = text.replace(/[^a-z0-9]+/g, "");
+  return inspectionPhraseList(excludeNames).some((phrase) => {
+    if (text.includes(phrase)) return true;
+    const squashed = phrase.replace(/[^a-z0-9]+/g, "");
+    return squashed.length > 3 && compact.includes(squashed);
+  });
+}
+
+export function inspectionIsPropertyLevel(row) {
+  return !String(row?.unit || "").trim() && !String(row?.unit_id || "").trim();
+}
+
+// A completed inspection is a building inspection when it is property-level
+// (no unit and no unit id) or its name or template matches a configured
+// keyword. Move-out, move-in, and turnover names stay out.
+export function inspectionCountsAsBuilding(row, options = {}) {
+  const keywords = options.keywords ?? "";
+  const excludeNames = options.excludeNames ?? [];
+  const countPropertyLevel = options.countPropertyLevel !== false;
+  if (inspectionNameExcluded(row, excludeNames)) return false;
+  const text = inspectionSearchText(row);
+  if (inspectionPhraseList(keywords).some((phrase) => text.includes(phrase))) return true;
+  return countPropertyLevel && inspectionIsPropertyLevel(row);
+}
+
+export function isCommercialTenant(row, settings, marks) {
+  const marked = (marks || []).some((mark) => labelsMatch({
+    unit_id: row.unit_id,
+    unit_name: row.unit || row.unit_name,
+    property_name: row.property_name,
+    tenant_name: row.tenant_name,
+  }, mark));
+  if (marked) return true;
+  const type = String(settings?.commercial_tenant_type || "Commercial").trim().toLowerCase();
+  if (!type) return false;
+  return [row.tenant_type, row.commercial_lease_type, row.unit_type, row.unit_directory_type]
+    .some((value) => String(value || "").toLowerCase().includes(type));
 }
 
 export function inspectionCredit({ inspectedUnitCounts, portfolioUnits }) {

@@ -5,9 +5,11 @@
 // AppFolio endpoint via a live call, falling back gracefully when unavailable.
 import { query, queryOne } from "./db.js";
 import { appfolio } from "./appfolio.js";
-import { occupancyHistory } from "./occupancy-history.js";
+import { delinquencyHistory, occupancyHistory } from "./occupancy-history.js";
 import { getSheetSyncStatus } from "./sheets.js";
 import { funnelStages, showingChartParts } from "./chart-math.js";
+import { DEFAULT_TEAM_SETTINGS } from "./team-settings.js";
+import { addDays, isoDate, isCommercialTenant, vendorLiabilityExempt } from "./team-metrics.js";
 const num = (v) => (v == null || isNaN(v) ? 0 : Number(v));
 const round = (v, d = 1) => {
   const f = Math.pow(10, d);
@@ -41,14 +43,36 @@ function teamSettings() {
   }
   return settings;
 }
-function affirmative(value) {
-  return value === true || value === 1 || ["yes", "true", "1", "y"].includes(String(value || "").trim().toLowerCase());
-}
 export function vendorIsExempt(vendor, customKey = "") {
-  const dateExempt = vendor.liability_expires && new Date(vendor.liability_expires) > new Date(Date.now() + 10 * 365.25 * 86400000);
-  let customExempt = false;
-  try { customExempt = customKey && affirmative(JSON.parse(vendor.custom_fields || "{}")[customKey]); } catch {}
-  return dateExempt || customExempt;
+  const settings = customKey && typeof customKey === "object"
+    ? customKey
+    : { ...DEFAULT_TEAM_SETTINGS, vendor_exemption_field: customKey || "" };
+  return vendorLiabilityExempt(vendor, settings);
+}
+
+export function classifyVendorLiability(vendor, settings, now = new Date()) {
+  const merged = { ...DEFAULT_TEAM_SETTINGS, ...(settings || {}) };
+  if (vendorLiabilityExempt(vendor, merged, now)) return "exempt";
+  const today = isoDate(now.toISOString());
+  const expires = isoDate(vendor.liability_expires);
+  if (!expires) return "missing";
+  if (expires < today) return "expired";
+  if (expires <= addDays(today, 60)) return "expiring";
+  return "current";
+}
+
+export function vendorComplianceCounts(vendors, settings, now = new Date()) {
+  const active = (vendors || []).filter((vendor) => vendor.status !== "do_not_use");
+  const counts = { exempt: 0, expired: 0, expiring: 0, current: 0, missing: 0 };
+  for (const vendor of active) counts[classifyVendorLiability(vendor, settings, now)] += 1;
+  return {
+    expired: counts.expired,
+    expiring: counts.expiring,
+    tracked: counts.expired + counts.expiring + counts.current,
+    missing: counts.missing,
+    exempt: counts.exempt,
+    inScope: active.length - counts.exempt,
+  };
 }
 
 // ── Date-range window ───────────────────────────────────────────────────────
@@ -645,6 +669,19 @@ function computeMoveInWo(range, propertyGroupId = "") {
   }));
 }
 
+function commercialPolicyCount(settings) {
+  const marks = many("SELECT unit_id, property_name, unit_name, tenant_name FROM commercial_units");
+  const rows = many(
+    `SELECT ti.tenant_name, ti.property_name, ti.unit, ti.tenant_type, ti.commercial_lease_type,
+            ti.insurance_expiration, u.unit_type AS unit_directory_type, u.id AS unit_id
+     FROM tenant_insurance ti
+     LEFT JOIN units u ON lower(trim(u.unit_name)) = lower(trim(ti.unit))
+       AND lower(trim(u.property_name)) = lower(trim(ti.property_name))
+     WHERE ti.status = 'Current' AND COALESCE(ti.insurance_expiration,'') != ''`
+  );
+  return rows.filter((row) => isCommercialTenant(row, settings, marks)).length;
+}
+
 function expCounts(table, col, where = "1=1", exclude = "1=1") {
   const expired = num(one(
     `SELECT COUNT(*) c FROM ${table} WHERE ${where} AND ${exclude} AND ${col} != '' AND date(${col}) < date('now')`
@@ -713,19 +750,10 @@ function buildOperations(range, propertyGroupScope = "configured") {
     // (AppFolio is phasing out the property-page expiration date).
     owners: expCounts("owner_insurance", "expiration_date"),
   };
-  insurance.tenants.commercialTracked = num(one(
-    `SELECT COUNT(*) c FROM tenant_insurance WHERE ${tenantWhere} AND insurance_expiration != ''
-     AND (LOWER(COALESCE(tenant_type,'')) LIKE '%commercial%' OR COALESCE(commercial_lease_type,'') != '')`
-  ).c);
-  const allVendors = many("SELECT liability_expires, custom_fields FROM vendors WHERE status != 'do_not_use'");
-  const eligibleVendors = allVendors.filter((v) => !vendorIsExempt(v, settings.vendor_exemption_field));
-  insurance.vendors = {
-    expired: eligibleVendors.filter((v) => v.liability_expires && new Date(v.liability_expires) < new Date()).length,
-    expiring: eligibleVendors.filter((v) => v.liability_expires && new Date(v.liability_expires) >= new Date() && new Date(v.liability_expires) <= new Date(Date.now() + 60 * 86400000)).length,
-    tracked: eligibleVendors.filter((v) => v.liability_expires).length,
-    missing: eligibleVendors.filter((v) => !v.liability_expires).length,
-    exempt: allVendors.length - eligibleVendors.length,
-  };
+  const vendorSettings = { ...DEFAULT_TEAM_SETTINGS, ...settings };
+  insurance.tenants.commercialTracked = commercialPolicyCount(vendorSettings);
+  const allVendors = many("SELECT vendor_name, liability_expires, custom_fields, tags, insurance_exempt, exempt_tag, status FROM vendors WHERE status != 'do_not_use'");
+  insurance.vendors = vendorComplianceCounts(allVendors, vendorSettings);
   // Properties with no owner-insurance policy covering them: a policy's
   // "properties" field is a comma-separated list of property names, so match
   // whole comma-delimited tokens (trimmed, case-insensitive) — plain substring
@@ -809,14 +837,7 @@ async function buildCharts() {
   // Occupancy / delinquency trends from monthly_snapshots when present.
   const occupancyTrend = occupancyHistory(months);
 
-  const delRows = many(
-    "SELECT month, value FROM monthly_snapshots WHERE metric = 'delinquency_total' ORDER BY month"
-  );
-  const delMap = Object.fromEntries(delRows.map((r) => [r.month, num(r.value)]));
-  const delinquencyTrend = months.map((m) => ({
-    month: m,
-    total: round(delMap[m] || 0, 2),
-  }));
+  const delinquencyTrend = delinquencyHistory(months);
 
   return { monthlyRevenue, occupancyTrend, delinquencyTrend };
 }
@@ -1102,19 +1123,20 @@ function drillRegistry(range, propertyGroupScope = "configured") {
     { key: "auto_ins_expires", label: "Auto" },
     { key: "state_lic_expires", label: "State License" },
   ];
-  const vendorRows = () => many(`SELECT vendor_name, vendor_type, liability_expires, workers_comp_expires, auto_ins_expires, state_lic_expires, custom_fields FROM vendors WHERE status != 'do_not_use'`)
-    .map((v) => ({ ...v, exempt: vendorIsExempt(v, operationSettings.vendor_exemption_field) }));
-  const eligibleVendorRows = () => vendorRows().filter((v) => !v.exempt);
+  const vendorSettings = { ...DEFAULT_TEAM_SETTINGS, ...operationSettings };
+  const vendorRows = () => many(`SELECT vendor_name, vendor_type, liability_expires, workers_comp_expires, auto_ins_expires, state_lic_expires, custom_fields, tags, insurance_exempt, exempt_tag, status FROM vendors WHERE status != 'do_not_use'`)
+    .map((v) => ({ ...v, liability: classifyVendorLiability(v, vendorSettings) }));
+  const eligibleVendorRows = () => vendorRows().filter((v) => v.liability !== "exempt");
   dd.vendorInsExpired = { title: "Vendor Liability Insurance — Expired", cols: vendorInsCols,
-    rowsFn: () => eligibleVendorRows().filter((v) => v.liability_expires && new Date(v.liability_expires) < new Date()).slice(0, LIM) };
+    rowsFn: () => eligibleVendorRows().filter((v) => v.liability === "expired").slice(0, LIM) };
   dd.vendorInsExpiring = { title: "Vendor Liability Insurance — Expiring in 60 Days", cols: vendorInsCols,
-    rowsFn: () => eligibleVendorRows().filter((v) => v.liability_expires && new Date(v.liability_expires) >= new Date() && new Date(v.liability_expires) <= new Date(Date.now() + 60 * 86400000)).slice(0, LIM) };
+    rowsFn: () => eligibleVendorRows().filter((v) => v.liability === "expiring").slice(0, LIM) };
   dd.vendorInsMissing = { title: "Vendors — No Liability Insurance on File", cols: vendorInsCols,
-    rowsFn: () => eligibleVendorRows().filter((v) => !v.liability_expires).slice(0, LIM) };
+    rowsFn: () => eligibleVendorRows().filter((v) => v.liability === "missing").slice(0, LIM) };
   dd.vendorInsAll = { title: "Vendor Insurance — All Tracked", cols: vendorInsCols,
-    rowsFn: () => eligibleVendorRows().filter((v) => v.liability_expires).slice(0, LIM) };
-  dd.vendorInsExempt = { title: "Vendor Insurance — Exempt (10-year rule or selected affirmative custom field)", cols: vendorInsCols,
-    rowsFn: () => vendorRows().filter((v) => v.exempt).slice(0, LIM) };
+    rowsFn: () => eligibleVendorRows().filter((v) => v.liability === "expired" || v.liability === "expiring" || v.liability === "current").slice(0, LIM) };
+  dd.vendorInsExempt = { title: "Vendor Insurance — Exempt", cols: vendorInsCols,
+    rowsFn: () => vendorRows().filter((v) => v.liability === "exempt").slice(0, LIM) };
 
   // Owner/property insurance drilldowns now read from the owner_insurance
   // report (AppFolio is phasing out the property-page expiration date).

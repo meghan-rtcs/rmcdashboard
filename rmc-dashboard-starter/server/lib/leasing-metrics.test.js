@@ -20,7 +20,9 @@ function ymd(date) {
 test("inquiry received dates use the report calendar date, not interest or activity", () => {
   assert.equal(reportCalendarDate("2026-12-07"), "2026-12-07");
   assert.equal(reportCalendarDate("2026-12-07T23:30:00-06:00"), "2026-12-07");
-  assert.equal(reportCalendarDate("2026-12-08T04:30:00Z"), "2026-12-08");
+  assert.equal(reportCalendarDate("2026-12-08T04:30:00Z"), "2026-12-07");
+  assert.equal(reportCalendarDate("2026-12-08"), "2026-12-08");
+  assert.equal(reportCalendarDate("2026-12-08T04:30:00"), "2026-12-08");
   assert.equal(reportCalendarDate("12/7/2026 at 10:00 PM"), "2026-12-07");
   assert.equal(reportCalendarDate("12/07/2026"), "2026-12-07");
   assert.equal(reportCalendarDate(""), "");
